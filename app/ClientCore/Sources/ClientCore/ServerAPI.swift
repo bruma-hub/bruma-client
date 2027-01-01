@@ -15,11 +15,13 @@ public struct ServerUser: Sendable, Equatable {
 public struct ServerAPI: Sendable {
     private let server: URL
     private let authorization: String
+    private let token: String
     private let http: any HTTPClient
 
     public init(server: URL, loginName: String, password: String, http: any HTTPClient) {
         self.server = server
         authorization = "Basic " + Data("\(loginName):\(password)".utf8).base64EncodedString()
+        token = password
         self.http = http
     }
 
@@ -52,6 +54,35 @@ public struct ServerAPI: Sendable {
         _ = try await http.successfulResponse(to: request("DELETE", url))
     }
 
+    /// Whether the server orders this app password to be wiped. Only its own, complete answer over a connection that
+    /// cannot be forged says so; whatever else comes back is no order. Throws if nothing came back.
+    public func isWipeOrdered() async throws(ServerError) -> Bool {
+        guard server.scheme == "https" || ServerAddress.isLoopback(server.host() ?? "") else { return false }
+        let request = wipeRequest("check")
+        let (body, response) = try await http.send(request)
+        guard response.statusCode == 200, response.url == request.url else { return false }
+        return (try? JSONDecoder().decode(WipeResponse.self, from: body))?.wipe == true
+    }
+
+    /// Tells the server that the wipe is done. A server that no longer knows of an order needs no report.
+    public func reportWipe() async throws(ServerError) {
+        let request = wipeRequest("success")
+        let (_, response) = try await http.send(request)
+        guard response.url == request.url, response.statusCode == 200 || response.statusCode == 404 else {
+            throw ServerError(status: response.statusCode)
+        }
+    }
+
+    // The app password goes in the body: by now the server refuses it as a sign-in.
+    private func wipeRequest(_ step: String) -> URLRequest {
+        var request = URLRequest(url: server.appending(path: "index.php/core/wipe/\(step)"))
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        request.httpBody = Data("token=\(token.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "")".utf8)
+        return request
+    }
+
     private func request(_ method: String, _ url: URL) -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -67,6 +98,10 @@ public struct ServerAPI: Sendable {
         var components = URLComponents(url: server.appending(path: "remote.php/dav/files"), resolvingAgainstBaseURL: false)!
         components.percentEncodedPath += "/\(segment)/"
         return components.url!
+    }
+
+    private struct WipeResponse: Decodable {
+        let wipe: Bool
     }
 
     private struct UserResponse: Decodable {

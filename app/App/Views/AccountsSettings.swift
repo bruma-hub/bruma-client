@@ -21,10 +21,11 @@ struct AccountsContent {
     var problem: String?
     var isLoaded = true
     var removing: UUID?
+    var asking: UUID?
 }
 
 extension AccountsContent {
-    @MainActor init(_ model: AppModel, removing: UUID?) {
+    @MainActor init(_ model: AppModel, removing: UUID?, asking: UUID? = nil) {
         accounts = model.sessions.map { session in
             let state = session.state
             let context = StatusText.Context(
@@ -40,6 +41,7 @@ extension AccountsContent {
         problem = model.startupProblem
         isLoaded = model.isLoaded
         self.removing = removing
+        self.asking = asking
     }
 }
 
@@ -111,7 +113,7 @@ struct AccountsSettings: View {
                 }
                 .help("Remove Account")
                 .accessibilityLabel("Remove Account")
-                .disabled(content.removing != nil)
+                .disabled(content.removing != nil || content.asking != nil)
             }
             .buttonStyle(.borderless)
             .padding(6)
@@ -129,11 +131,11 @@ struct AccountsSettings: View {
                 .accessibilityElement(children: .combine)
             }
             Section {
-                if content.removing == account.id {
+                if content.removing == account.id || content.asking == account.id {
                     LabeledContent("Status") {
                         HStack {
                             ProgressView().controlSize(.small).accessibilityHidden(true)
-                            Text("Removing…")
+                            Text(content.asking == account.id ? "Asking your server…" : "Removing…")
                         }
                     }
                 } else {
@@ -146,7 +148,7 @@ struct AccountsSettings: View {
                         .disabled(account.state == .folderMissing)
                     Button("Open in Browser") { actions.openInBrowser(account.id) }
                 }
-                .disabled(content.removing == account.id)
+                .disabled(content.removing == account.id || content.asking == account.id)
             }
         }
         .formStyle(.grouped)

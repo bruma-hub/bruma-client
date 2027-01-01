@@ -59,6 +59,62 @@ struct ServerAPITests {
         #expect(url == "https://cloud.example.com/nextcloud/remote.php/dav/files/\(segment)/")
     }
 
+    @Test func aWipeIsOrderedOnlyByTheCompleteAnswerOfTheServer() async throws {
+        let http = StubHTTPClient([.status(200, #"{"wipe":true}"#)])
+
+        #expect(try await api(http, password: "a+b &c").isWipeOrdered())
+        let request = try #require(await http.requests.first)
+        #expect(request.httpMethod == "POST")
+        #expect(request.url?.absoluteString == "https://cloud.example.com/nextcloud/index.php/core/wipe/check")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(request.httpBody == Data("token=a%2Bb%20%26c".utf8))
+    }
+
+    @Test(arguments: [
+        (200, ""), (200, "<html>Sign in to this network</html>"), (200, "true"), (200, "[]"), (200, "{}"),
+        (200, #"{"wipe":false}"#), (200, #"{"wipe":1}"#), (200, #"{"wipe":"true"}"#), (200, #"{"data":{"wipe":true}}"#),
+        (200, #"{"wipe":true"#), (201, #"{"wipe":true}"#), (302, ""), (401, ""), (403, #"{"wipe":true}"#),
+        (404, "[]"), (500, #"{"wipe":true}"#), (503, ""),
+    ])
+    func anythingElseOrdersNoWipe(status: Int, body: String) async throws {
+        #expect(try await !api(StubHTTPClient([.status(status, body)])).isWipeOrdered())
+    }
+
+    @Test(arguments: [ServerError.unreachable, .insecureRedirect, .cancelled])
+    func noAnswerOrdersNoWipe(failure: ServerError) async {
+        await #expect(throws: failure) { try await api(StubHTTPClient([.failure(failure)])).isWipeOrdered() }
+    }
+
+    @Test func aConnectionThatCanBeForgedIsNotAsked() async throws {
+        let http = StubHTTPClient([.status(200, #"{"wipe":true}"#)])
+        let api = ServerAPI(server: URL(string: "http://cloud.example.com")!, loginName: "ana", password: "secret", http: http)
+
+        #expect(try await !api.isWipeOrdered())
+        #expect(await http.requests.isEmpty)
+    }
+
+    @Test func aWipeRequestFollowsNoRedirect() throws {
+        var original = URLRequest(url: URL(string: "https://cloud.example.com/index.php/core/wipe/check")!)
+        original.httpMethod = "POST"
+        let target = URLRequest(url: URL(string: "https://portal.example.net/check")!)
+
+        #expect(URLSessionHTTPClient.redirect(target, from: original) == nil)
+    }
+
+    @Test(arguments: [200, 404])
+    func reportsAWipe(status: Int) async throws {
+        let http = StubHTTPClient([.status(status, "[]")])
+
+        try await api(http).reportWipe()
+        let request = try #require(await http.requests.first)
+        #expect(request.url?.absoluteString == "https://cloud.example.com/nextcloud/index.php/core/wipe/success")
+        #expect(request.httpBody == Data("token=secret".utf8))
+    }
+
+    @Test func aReportTheServerDidNotTakeFails() async {
+        await #expect(throws: ServerError.unavailable) { try await api(StubHTTPClient([.status(503)])).reportWipe() }
+    }
+
     @Test func revokesTheAppPassword() async throws {
         let http = StubHTTPClient([.status(200)])
         try await api(http).revokePassword()

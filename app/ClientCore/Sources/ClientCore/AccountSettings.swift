@@ -69,12 +69,18 @@ public struct RemovalPrompt: Equatable, Sendable {
     /// The first one is where the alert puts its main button.
     public let buttons: [Button]
 
-    public static func confirmation(name: String, server: String, folder: FolderState) -> RemovalPrompt {
+    /// - Parameter isServerSilent: The server did not say whether it ordered a wipe.
+    public static func confirmation(
+        name: String, server: String, folder: FolderState, isServerSilent: Bool = false
+    ) -> RemovalPrompt {
+        let silence = isServerSilent
+            ? "\n\nYour server did not answer. If it ordered this account wiped, it is not told, and changes that were not uploaded are kept."
+            : ""
         let isFolderEnabled = folder == .on
         if folder == .missing {
             return RemovalPrompt(
                 title: "Remove the account “\(name) — \(server)”?",
-                message: "Your files stay on the server. This account has no folder in Finder.",
+                message: "Your files stay on the server. This account has no folder in Finder." + silence,
                 buttons: [.remove, .cancel]
             )
         }
@@ -84,8 +90,55 @@ public struct RemovalPrompt: Equatable, Sendable {
         }
         return RemovalPrompt(
             title: "Remove the account “\(name) — \(server)”?",
-            message: message,
+            message: message + silence,
             buttons: isFolderEnabled ? [.remove, .cancel] : [.openSystemSettings, .openFinder, .remove, .cancel]
+        )
+    }
+
+    /// Before an account is removed whose wipe the server has already ordered.
+    public static func wipeAhead(name: String, server: String, keepsChanges: Bool) -> RemovalPrompt {
+        let changes = keepsChanges
+            ? "Files and edits that were not uploaded are saved to a folder on this Mac. Deletions, renames and moves that did not reach the server are not carried out there."
+            : "Files and edits that were not uploaded are erased and cannot be recovered."
+        return RemovalPrompt(
+            title: "Your server ordered “\(name) — \(server)” to be wiped",
+            message: "Bruma removes this account from this Mac now. \(changes)",
+            buttons: [.ok]
+        )
+    }
+
+    /// What there is to say once a wipe removed the account from this Mac.
+    public static func wiped(
+        name: String, server: String, keptChanges: Bool, outcome: PendingWipe.Outcome?, isReported: Bool = true,
+        followsDamagedList: Bool = false
+    ) -> String {
+        var sentences = ["Your server ordered the account “\(name) — \(server)” to be wiped from this Mac. Its folder in Finder was removed."]
+        if followsDamagedList {
+            sentences.append("Bruma’s list of wipes was damaged, so it did not erase files that were not uploaded, whatever the setting says.")
+        }
+        if !keptChanges {
+            sentences.append("Files and edits that were not yet uploaded were erased with it.")
+        } else if let outcome {
+            if let preserved = outcome.preserved {
+                sentences.append("\(place(preserved, holdsNoFiles: outcome.holdsNoFiles)) \(PreservedFiles.hiddenFilesNote)")
+            } else if !outcome.isLocationUnknown {
+                sentences.append("macOS returned no folder of files that were not uploaded.")
+            }
+            if let problem = outcome.problem { sentences.append(problem) }
+            sentences.append("Deletions, renames and moves that did not reach the server were not carried out there.")
+        } else {
+            sentences.append("Bruma does not know whether files that were not uploaded were kept. Look for a folder of this account in ~/Library/CloudStorage.")
+        }
+        if !isReported {
+            sentences.append("The server was not told that the wipe is done, because a copy of the app password may be left on this Mac.")
+        }
+        return sentences.joined(separator: " ")
+    }
+
+    public static func wipeNotice(_ message: String, location: URL?) -> RemovalPrompt {
+        RemovalPrompt(
+            title: "Account removed by your server", message: message,
+            buttons: location == nil ? [.ok] : [.showInFinder, .done]
         )
     }
 

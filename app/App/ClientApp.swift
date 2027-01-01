@@ -280,7 +280,8 @@ extension AccountServices {
             savedDeletionWarning: {
                 (UserDefaults.standard.object(forKey: "deletionWarning") as? Int).flatMap(DeletionWarning.init) ?? .standard
             },
-            saveDeletionWarning: { UserDefaults.standard.set($0.rawValue, forKey: "deletionWarning") }
+            saveDeletionWarning: { UserDefaults.standard.set($0.rawValue, forKey: "deletionWarning") },
+            wipes: WipeStore(fileURL: .applicationSupportDirectory.appending(path: "Wipes.json"))
         )
     }
 }

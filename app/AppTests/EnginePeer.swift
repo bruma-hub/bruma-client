@@ -109,7 +109,8 @@ final class EnginePeer: NSObject, NSXPCListenerDelegate, EngineService, ClientCo
 
     func hasDirtyUserData(completionHandler: ((Bool) -> Void)?) { completionHandler?(false) }
     func removeAccountConfig() {}
-    func deletePassword(completionHandler: ((Bool) -> Void)?) { completionHandler?(true) }
+    func deletePassword(completionHandler: ((Bool) -> Void)?) { completionHandler?(false) }
+    func forgetSession(completionHandler: ((Bool) -> Void)?) { completionHandler?(true) }
     func setDeletionWarningLimit(_ limit: Int) { state.withLock { $0.deletionWarningLimits.append(limit) } }
     func setIgnoreList(_ patterns: [String]) { state.withLock { $0.ignoreLists.append(patterns) } }
     func getOpenFailures(completionHandler: (@Sendable (OpenFailureList?, (any Error)?) -> Void)?) {

@@ -11,6 +11,8 @@ protocol AccountServer: Sendable {
     func currentUser() async throws(ServerError) -> ServerUser
     func rootETag(userID: String) async throws(ServerError) -> String
     func revokePassword() async throws(ServerError)
+    func isWipeOrdered() async throws(ServerError) -> Bool
+    func reportWipe() async throws(ServerError)
 }
 
 extension ServerAPI: AccountServer {}
@@ -30,6 +32,13 @@ struct AccountServices {
     var sleepBetweenServerChecks: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     var savedDeletionWarning: () -> DeletionWarning = { .standard }
     var saveDeletionWarning: (DeletionWarning) -> Void = { _ in }
+    /// Wipes the server ordered and this Mac has not finished.
+    var wipes: WipeStore
+    var keepsChangesOnWipe: () -> Bool = { UserDefaults.standard.bool(forKey: PendingWipe.keepsChangesKey) }
+    var saveKeepsChangesOnWipe: (Bool) -> Void = { UserDefaults.standard.set($0, forKey: PendingWipe.keepsChangesKey) }
+    var sleepBetweenWipeChecks: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// The limit for the question a removal by hand asks first.
+    var sleepBeforeGivingUpOnRemovalQuestion: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     // Off the main actor: the Keychain can wait for the user to unlock it.
     @concurrent static func offMainActor<Value: Sendable>(
@@ -95,6 +104,16 @@ struct AccountServices {
     private static let slowInterval = Duration.seconds(60)
     private static let failuresBeforeSlowing = 3
     private static let checksBetweenSaves = 4
+    private static let firstWipeWatch = Duration.seconds(60)
+    private static let wipeWatchInterval = Duration.seconds(900)
+    /// A server can refuse with 403 at every check; 401 is already checked less often.
+    private static let refusalsBetweenWipeChecks = 30
+
+    /// Run with the app password for which the server has just confirmed a wipe.
+    @ObservationIgnored var onWipeOrdered: (@MainActor (_ password: String) async -> Void)?
+    @ObservationIgnored private var wipeCheck: Task<Void, Never>?
+    @ObservationIgnored private var wipeWatch: Task<Void, Never>?
+    @ObservationIgnored private var refusals = 0
 
     @ObservationIgnored private let services: AccountServices
     @ObservationIgnored private weak let events: (any EngineEvents)?
@@ -188,10 +207,20 @@ struct AccountServices {
         stop()
         isSignInRequired = false
         work = Task { await keepConnected() }
+        wipeWatch = Task { [weak self, sleep = services.sleepBetweenWipeChecks] in
+            var pause = Self.firstWipeWatch
+            while !Task.isCancelled {
+                await sleep(pause)
+                pause = Self.wipeWatchInterval
+                guard !Task.isCancelled else { return }
+                await self?.watchForWipe()
+            }
+        }
         await refreshFolder()
     }
 
     func stop() {
+        wipeWatch?.cancel()
         work?.cancel()
         work = nil
         connectionLost()
@@ -239,6 +268,7 @@ struct AccountServices {
 
     /// Stops the session and makes the engine forget the account, connecting once more if necessary.
     func deletePassword() async -> Bool {
+        wipeWatch?.cancel()
         work?.cancel()
         work = nil
         connectionLost()
@@ -468,6 +498,7 @@ struct AccountServices {
             _ = try await services.server(account.server, account.loginName, password).currentUser()
         } catch {
             try Task.checkCancellation()
+            if Self.isRefusal(error) { checkForWipe() }
             if error as? ServerError == .unauthorized { requireSignIn() }
             throw error
         }
@@ -514,6 +545,49 @@ struct AccountServices {
         forgetting?.cancel()
         forgetting = nil
         mustEngineForget = false
+    }
+
+    // MARK: - Remote wipe
+
+    private static func isRefusal(_ error: any Error) -> Bool {
+        let error = error as? ServerError
+        return error == .unauthorized || error == .unexpectedResponse(403)
+    }
+
+    /// A folder that is turned off or missing is not checked for changes, so nothing else would hear of an order.
+    private func watchForWipe() async {
+        guard !isFolderEnabled else { return }
+        if !isSignInRequired {
+            do {
+                guard let password = try await savedPassword() else { return }
+                _ = try await services.server(account.server, account.loginName, password).currentUser()
+                return
+            } catch {
+                guard Self.isRefusal(error) else { return }
+            }
+        }
+        checkForWipe()
+    }
+
+    /// Asks the server whether the refusal is an order to wipe. One question at a time.
+    private func checkForWipe() {
+        guard wipeCheck == nil else { return }
+        wipeCheck = Task { [weak self] in
+            let password = await self?.passwordOrderedToWipe()
+            self?.wipeCheck = nil
+            if let password { await self?.onWipeOrdered?(password) }
+        }
+    }
+
+    private func passwordOrderedToWipe() async -> String? {
+        do {
+            guard let password = try await savedPassword() else { return nil }
+            let server = services.server(account.server, account.loginName, password)
+            return try await server.isWipeOrdered() ? password : nil
+        } catch {
+            logger.error("Could not ask about a wipe: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
     }
 
     // MARK: - Changes on the server
@@ -606,6 +680,10 @@ struct AccountServices {
         pendingActions.serverAnswered(error)
         pendingReads?.yield()
         guard error == nil else {
+            if let error, Self.isRefusal(error) {
+                if error == .unauthorized || refusals.isMultiple(of: Self.refusalsBetweenWipeChecks) { checkForWipe() }
+                refusals += 1
+            }
             if error == .unauthorized {
                 if isSignInRequired { makeEngineForget() } else { requireSignIn() }
             }
@@ -613,6 +691,7 @@ struct AccountServices {
         }
 
         hasServerAnswered = true
+        refusals = 0
         if isSignInRequired {
             isSignInRequired = false
             stopForgetting()

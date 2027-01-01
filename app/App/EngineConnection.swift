@@ -396,7 +396,7 @@ extension NSFileProviderService: EngineService {}
 
     func deletePassword() async -> Bool {
         let deleted = try? await ask(within: requestLimit) { service, reply in
-            service.deletePassword { reply.finish(.success($0)) }
+            service.forgetSession { reply.finish(.success($0)) }
         }
         return deleted ?? false
     }

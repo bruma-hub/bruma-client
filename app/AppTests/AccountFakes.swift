@@ -189,6 +189,14 @@ final class FakeFolders: FolderService {
         return removed
     }
 
+    func eraseFolder(id: UUID) async throws {
+        journal.note("erase folder")
+        try state.withLock {
+            if $0.refusesToRemove { throw Refused() }
+            $0.enabled[id] = nil
+        }
+    }
+
     func finishRemovals(existing: Set<UUID>) async -> [RemovedFolder] {
         state.withLock { state in state.unfinished.filter { !existing.contains($0.folderID) && !state.forgotten.contains($0.id) } }
     }
@@ -311,6 +319,14 @@ final class FakeServers: Sendable {
         var whileChecking: (@Sendable () async -> Void)?
         var checks = 0
         var revoked: [String] = []
+        /// The app passwords the server orders to wipe.
+        var ordersWipe: Set<String> = []
+        var wipeCheckFailure: ServerError?
+        var wipeChecks = 0
+        var whileAskingAboutWipe: (@Sendable () -> Void)?
+        var beforeAnsweringAboutWipe: (@Sendable () async -> Void)?
+        var wipeReportFailure: ServerError?
+        var reportedWipes: [String] = []
         /// The answer to a revocation.
         var revocationFailure: ServerError?
         var whileReading: (@Sendable () async -> Void)?
@@ -356,6 +372,26 @@ final class FakeServers: Sendable {
             return etag
         }
 
+        func isWipeOrdered() async throws(ServerError) -> Bool {
+            let (isOrdered, failure) = servers.state.withLock {
+                $0.wipeChecks += 1
+                return ($0.ordersWipe.contains(password), $0.wipeCheckFailure)
+            }
+            servers.state.withLock { $0.whileAskingAboutWipe }?()
+            await servers.state.withLock { $0.beforeAnsweringAboutWipe }?()
+            if let failure { throw failure }
+            return isOrdered
+        }
+
+        func reportWipe() async throws(ServerError) {
+            servers.journal.note("report wipe")
+            let failure = servers.state.withLock { state in
+                if state.wipeReportFailure == nil { state.reportedWipes.append(password) }
+                return state.wipeReportFailure
+            }
+            if let failure { throw failure }
+        }
+
         func revokePassword() async throws(ServerError) {
             if Task.isCancelled { throw .cancelled }
             await servers.state.withLock { $0.beforeRevoking }?()
@@ -367,6 +403,15 @@ final class FakeServers: Sendable {
             if let failure { throw failure }
             await servers.state.withLock { $0.afterRevoking }?()
         }
+    }
+}
+
+final class SavedKeepsChanges: Sendable {
+    private let saved = Mutex(false)
+
+    var value: Bool {
+        get { saved.withLock { $0 } }
+        set { saved.withLock { $0 = newValue } }
     }
 }
 
@@ -729,6 +774,13 @@ final class SavedDeletionWarning: Sendable {
     let journal = Journal()
     let clock = FakeClock()
     let checkClock = FakeClock()
+    let wipeClock = FakeClock()
+    let questionClock = FakeClock()
+    let savedKeepsChanges = SavedKeepsChanges()
+    var keepsChangesOnWipe: Bool {
+        get { savedKeepsChanges.value }
+        set { savedKeepsChanges.value = newValue }
+    }
     let passwords: FakePasswords
     let folders: FakeFolders
     let servers: FakeServers
@@ -752,6 +804,8 @@ final class SavedDeletionWarning: Sendable {
     var fileURL: URL { directory.appending(path: "Accounts.json") }
     var store: AccountStore { AccountStore(fileURL: fileURL) }
     var accountsToRevoke: AccountStore { AccountStore(fileURL: directory.appending(path: "AccountsToRevoke.json")) }
+    var wipesURL: URL { directory.appending(path: "Wipes.json") }
+    var wipes: WipeStore { WipeStore(fileURL: wipesURL) }
     lazy var preservedURL = directory.appending(path: "PreservedFiles.json")
 
     var services: AccountServices {
@@ -776,7 +830,11 @@ final class SavedDeletionWarning: Sendable {
             sleep: { [clock] in await clock.sleep($0) },
             sleepBetweenServerChecks: { [checkClock] in await checkClock.sleep($0) },
             savedDeletionWarning: { [warning] in warning.value },
-            saveDeletionWarning: { [warning] in warning.value = $0 }
+            saveDeletionWarning: { [warning] in warning.value = $0 },
+            wipes: wipes, keepsChangesOnWipe: { [savedKeepsChanges] in savedKeepsChanges.value },
+            saveKeepsChangesOnWipe: { [savedKeepsChanges] in savedKeepsChanges.value = $0 },
+            sleepBetweenWipeChecks: { [wipeClock] in await wipeClock.sleep($0) },
+            sleepBeforeGivingUpOnRemovalQuestion: { [questionClock] in await questionClock.sleep($0) }
         )
     }
 

@@ -273,6 +273,16 @@ import Testing
         #expect(recordCount == 0)
     }
 
+    @Test func erasingAFolderDropsWhatAnUnfinishedRemovalWouldPutBack() async throws {
+        defer { finish() }
+        try makeFolder(link: "target")
+        try await interruptRemoval()
+
+        try FolderRemover.forgetRemovals(ofFolder: id, in: records)
+
+        #expect(await finishRemovals().isEmpty)
+    }
+
     /// After a restart the sandbox keeps the app out of the folder, and a file can be in the way at any time.
     @Test(arguments: [false, true])
     func whatCannotBePutBackGetsAFolderOfItsOwn(isRestarted: Bool) async throws {

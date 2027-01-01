@@ -43,6 +43,13 @@ struct EngineConnectionTests {
         #expect(await eventually { peer.state.withLock { $0.deletionWarningLimits } == [50] })
     }
 
+    @Test func forgettingThePasswordKeepsTheListsOfTheEngine() async throws {
+        let connection = makeConnection { [peer] in $0(peer, nil) }
+        try await connection.connect()
+        // The peer refuses the request which also deletes the lists.
+        #expect(await connection.deletePassword())
+    }
+
     @Test func connectsAndConfigures() async throws {
         let connection = makeConnection { [peer] in $0(peer, nil) }
         try await connection.connect()

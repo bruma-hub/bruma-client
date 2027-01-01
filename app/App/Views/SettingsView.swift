@@ -4,7 +4,7 @@
 import ClientCore
 import SwiftUI
 
-/// The Settings window of the running app. Advanced arrives with its functions.
+/// The Settings window of the running app.
 struct SettingsView: View {
     let model: AppModel
     let removal: AccountRemoval
@@ -21,12 +21,19 @@ struct SettingsView: View {
             Tab("Accounts", systemImage: "person.crop.circle", value: SettingsPane.accounts) {
                 LiveAccountsSettings(model: model, removal: removal, selection: selection, request: request)
             }
+            Tab("Advanced", systemImage: "wrench.and.screwdriver", value: SettingsPane.advanced) {
+                AdvancedSettings(
+                    keepsChanges: Binding(get: { model.shownKeepsChangesOnWipe }, set: { model.chooseKeepsChangesOnWipe($0) }),
+                    isListDamaged: model.isWipeListDamaged
+                )
+                .onAppear { model.readWipeSetting() }
+            }
         }
     }
 }
 
 enum SettingsPane {
-    case general, accounts
+    case general, accounts, advanced
 }
 
 /// The pane Settings shows, and the account it was last asked to show.
@@ -45,7 +52,7 @@ private struct LiveAccountsSettings: View {
 
     var body: some View {
         @Bindable var selection = selection
-        AccountsSettings(content: AccountsContent(model, removing: removal.removing), selection: $selection.account, actions: actions)
+        AccountsSettings(content: AccountsContent(model, removing: removal.removing, asking: removal.asking), selection: $selection.account, actions: actions)
             .background(WindowReader(window: $window))
     }
 

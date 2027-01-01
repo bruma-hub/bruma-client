@@ -116,6 +116,11 @@ struct FolderRemover: Sendable {
         }
     }
 
+    /// For a folder whose contents are erased: a removal left unfinished must not put anything of it back.
+    static func forgetRemovals(ofFolder id: UUID, in directory: URL) throws {
+        for removal in Removal.saved(in: directory) where removal.folderID == id { try forgetRemoval(removal.id, in: directory) }
+    }
+
     static func forgetRemoval(_ id: UUID, in directory: URL) throws {
         do {
             try FileManager.default.removeItem(at: Removal.file(of: id, in: directory))

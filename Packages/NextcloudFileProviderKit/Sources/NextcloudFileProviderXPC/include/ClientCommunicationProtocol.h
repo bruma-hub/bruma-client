@@ -55,6 +55,8 @@
  * deleted is YES when no item of this domain is left in the Keychain, including when there was none, and the list of failures is deleted too.
  */
 - (void)deletePasswordWithCompletionHandler:(void (^)(BOOL deleted))completionHandler;
+/// As deletePassword, but the list of failures stays, with its questions and unsent edits.
+- (void)forgetSessionWithCompletionHandler:(void (^)(BOOL forgotten))completionHandler;
 
 /**
  * @brief Set the patterns of the files that are not uploaded, and save them for the next launch.

@@ -99,6 +99,8 @@ public struct URLSessionHTTPClient: HTTPClient {
         guard let source = original.url, let target = request.url, !isDowngrade(from: source, to: target) else {
             return nil
         }
+        // A wipe request carries the app password in its body, and only its own address may answer it.
+        if source.path().contains("/index.php/core/wipe/") { return nil }
         let authorization = original.value(forHTTPHeaderField: "Authorization")
         if authorization != nil, origin(of: source) != origin(of: target) { return nil }
         var request = request

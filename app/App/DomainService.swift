@@ -15,6 +15,8 @@ protocol FolderService: Sendable {
     func addFolder(id: UUID, displayName: String) async throws
     /// Keeps the files that were not uploaded yet. Throws without removing the folder if it cannot be read.
     func removeFolder(id: UUID) async throws -> RemovedFolder
+    /// Removes the folder with everything in it, also what was not uploaded. Only for a wipe the server ordered.
+    func eraseFolder(id: UUID) async throws
     /// The results of removals that an earlier run of the app did not finish or could not record.
     func finishRemovals(existing: Set<UUID>) async -> [RemovedFolder]
     /// To be called when the user can know the result; until then every launch returns it.
@@ -81,6 +83,13 @@ struct DomainService: FolderService {
             locate: { try await Self.location(of: .rootContainer, in: manager(of: $0)) },
             remove: { try await NSFileProviderManager.remove($0.domain, mode: .preserveDirtyUserData) }
         ).removeFolder(id: id)
+    }
+
+    func eraseFolder(id: UUID) async throws {
+        if let folder = try await folders()[id] {
+            _ = try await NSFileProviderManager.remove(folder.domain, mode: .removeAll)
+        }
+        try FolderRemover.forgetRemovals(ofFolder: id, in: removalsDirectory)
     }
 
     func finishRemovals(existing: Set<UUID>) async -> [RemovedFolder] {

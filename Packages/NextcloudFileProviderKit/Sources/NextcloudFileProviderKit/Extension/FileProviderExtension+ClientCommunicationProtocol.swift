@@ -55,6 +55,12 @@ extension FileProviderExtension: ClientCommunicationProtocol {
         completionHandler?(deleted)
     }
 
+    public func forgetSession(completionHandler: ((Bool) -> Void)?) {
+        logger.info("Received request to forget the password and the session, keeping what is listed.")
+        let forgotten = removeAccount(erasingSession: true, keepingFailures: true)
+        completionHandler?(forgotten)
+    }
+
     public func setIgnoreList(_ ignoreList: [String]) {
         setIgnoredFiles(patterns: ignoreList)
         logger.info("Ignore list updated.")

@@ -1457,10 +1457,11 @@ import OSLog
     /// Forget the account and delete its stored password, superseding every setup queued or running until now.
     ///
     /// - Parameter erasingSession: Whether to also delete everything else saved for the domain. Otherwise it still belongs to the same server and user.
+    /// - Parameter keepingFailures: Whether the list of failures stays, with its questions, because the domain may not be removed after all.
     /// - Returns: `true` if no password of the domain is left in the keychain and, with `erasingSession`, no list of failures; `false` also if this instance was invalidated and deleted nothing.
     ///
     @discardableResult
-    func removeAccount(erasingSession: Bool = false) -> Bool {
+    func removeAccount(erasingSession: Bool = false, keepingFailures: Bool = false) -> Bool {
         credentialLock.lock()
         defer { credentialLock.unlock() }
 
@@ -1490,7 +1491,8 @@ import OSLog
             defer { fault = nil }
             return fault != nil
         }
-        let hasNoFailures = failureLog.erase(databaseAt: isUnusable ? nil : MetadataDatabase.databaseLocation(in: databaseDirectory, for: domain.identifier))
+        let hasNoFailures = keepingFailures
+            || failureLog.erase(databaseAt: isUnusable ? nil : MetadataDatabase.databaseLocation(in: databaseDirectory, for: domain.identifier))
         ncKit.clearAccountErrorState(for: removedAccountKey)
         return sessionStore.erase() && hasNoFailures
     }

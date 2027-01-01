@@ -19,6 +19,9 @@ enum AccountError: LocalizedError, Equatable {
     case preservedIncompletely(String)
     /// Nothing will revoke it after the app quits.
     case passwordNotRevoked(server: String)
+    case wipeOrdered
+    /// The server ordered a wipe that could not be saved, so nothing was removed.
+    case wipeNotSaved
 
     private static func subject(_ holdsNoFiles: Bool) -> String {
         holdsNoFiles ? "Links and empty folders" : "Files and edits"
@@ -35,6 +38,10 @@ enum AccountError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
+            case .wipeOrdered:
+                "Your server ordered this account to be wiped from this Mac."
+            case .wipeNotSaved:
+                "The account was not removed. Your server ordered it to be wiped, and Bruma could not save that order. Make sure that this Mac has enough free space, and try again."
             case .alreadyAdded:
                 "This account is already added."
             case let .differentUser(expected):
@@ -57,6 +64,9 @@ enum AccountError: LocalizedError, Equatable {
         }
     }
 }
+
+/// What the server says when asked whether it ordered a wipe.
+enum WipeAnswer { case ordered, notOrdered, silent }
 
 /// The accounts on this Mac, each with its session.
 @MainActor @Observable final class AppModel: EngineEvents {
@@ -102,6 +112,32 @@ enum AccountError: LocalizedError, Equatable {
     /// The listed warning that the app password of a removed account still works.
     private(set) var passwordWarnings: [Account.ID: PreservedFiles.ID] = [:]
 
+    /// The wipes the user has not dismissed, also those of earlier runs.
+    var wipeNotices: [PreservedFiles] { preservedFiles.filter(\.isWipeOrder) }
+    var keepsChangesOnWipe: Bool { services.wipes.hasBeenDamaged || services.keepsChangesOnWipe() }
+
+    /// For Settings: what the user chose, and whether a damaged list of wipes keeps changes instead.
+    private(set) var chosenKeepsChangesOnWipe = false
+    private(set) var isWipeListDamaged = false
+    var shownKeepsChangesOnWipe: Bool { isWipeListDamaged || chosenKeepsChangesOnWipe }
+
+    func readWipeSetting() {
+        chosenKeepsChangesOnWipe = services.keepsChangesOnWipe()
+        isWipeListDamaged = services.wipes.hasBeenDamaged
+    }
+
+    /// A choice made after the damage counts again.
+    func chooseKeepsChangesOnWipe(_ keeps: Bool) {
+        // Saved first, so that the former choice never counts again.
+        services.saveKeepsChangesOnWipe(keeps)
+        do {
+            try services.wipes.deleteDamagedCopies()
+        } catch {
+            logger.error("Could not delete a damaged list of wipes: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+        readWipeSetting()
+    }
+
     /// For lists that do not show the server.
     func listName(of session: AccountSession) -> String { session.account.listName(among: sessions.map(\.account)) }
 
@@ -135,6 +171,17 @@ enum AccountError: LocalizedError, Equatable {
     /// An unread list is never replaced.
     @ObservationIgnored private var hasReadAccountsToRevoke = false
     @ObservationIgnored private var revocations: Task<Void, Never>?
+    @ObservationIgnored private var wipes: [PendingWipe] = []
+    /// An unread list is never replaced.
+    @ObservationIgnored private var hasReadWipes = false
+    @ObservationIgnored private var wipeTasks: [Account.ID: Task<Void, Never>] = [:]
+    /// What was said once in this run, and wipes whose first try to reach the extension failed.
+    @ObservationIgnored private var delayedWipes: Set<Account.ID> = []
+    @ObservationIgnored private var unsavedOrders: Set<Account.ID> = []
+    @ObservationIgnored private var failedForgets: Set<Account.ID> = []
+    /// Accounts whose removal the user is deciding on, and orders confirmed meanwhile.
+    @ObservationIgnored private var heldAccounts: Set<Account.ID> = []
+    @ObservationIgnored private var heldOrders: [Account.ID: String] = [:]
     @ObservationIgnored private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "", category: "AppModel"
     )
@@ -148,6 +195,7 @@ enum AccountError: LocalizedError, Equatable {
         folderChanges?.cancel()
         folderRetries?.cancel()
         revocations?.cancel()
+        for task in wipeTasks.values { task.cancel() }
     }
 
     // MARK: - Starting
@@ -166,6 +214,8 @@ enum AccountError: LocalizedError, Equatable {
             hasUnreadPreservedFiles = true
         }
         readAccountsToRevoke()
+        readWipes()
+        readWipeSetting()
         followRevocations(startingAfter: .zero)
         if await !loadFolders() { retryLoadingFolders() }
     }
@@ -200,10 +250,12 @@ enum AccountError: LocalizedError, Equatable {
         } catch {
             logger.error("Could not read the accounts: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
             startupProblem = "The list of accounts could not be read. No folder was changed."
+            followWipes()
             return true
         }
         guard folders.isEmpty || services.store.fileExists else {
             startupProblem = "The list of accounts is missing, but there are folders in Finder. No folder was changed."
+            followWipes()
             return true
         }
 
@@ -214,15 +266,27 @@ enum AccountError: LocalizedError, Equatable {
             logger.error("Could not delete the logs of removed folders: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
         }
         savedAccounts = saved
-        accounts = saved
+        // An account being wiped must get no folder and no session again, also if the list still has it.
+        let wiping = Set(wipes.map(\.account.id))
+        let remaining = saved.filter { !wiping.contains($0.id) }
+        accounts = remaining
         let finished = await services.folders.finishRemovals(existing: Set(folders.keys))
         for removed in finished {
-            let account = saved.first { $0.id == removed.folderID }
+            let account = saved.first { $0.id == removed.folderID } ?? wipes.first { $0.account.id == removed.folderID }?.account
+            if var wipe = wipes.first(where: { $0.account.id == removed.folderID }) {
+                wipe.outcome = Self.outcome(of: removed)
+                update(wipe)
+            }
             record(removed, accountName: account?.listName(among: saved) ?? removed.name, server: account?.serverLabel)
         }
-        await reconcile(saved, with: folders, staysRemoved: Set(finished.filter(\.mustStayRemoved).map(\.folderID)))
-        sessions = (accounts ?? []).map { AccountSession(account: $0, services: services, events: self) }
+        // Its folder is removed as the wipe says, not as one without an account.
+        await reconcile(
+            remaining, with: folders.filter { !wiping.contains($0.key) },
+            staysRemoved: Set(finished.filter(\.mustStayRemoved).map(\.folderID))
+        )
+        sessions = (accounts ?? []).map { makeSession($0) }
         isLoaded = true
+        followWipes()
         for session in sessions {
             // An account can be removed or signed in again while another one starts.
             let isCurrent = sessions.contains { $0 === session } && !changing.contains(session.id)
@@ -316,11 +380,19 @@ enum AccountError: LocalizedError, Equatable {
                 throw error
             }
 
-            let session = AccountSession(account: account, services: services, events: self)
+            let session = makeSession(account)
             sessions.append(session)
             await session.start()
             return session
         }
+    }
+
+    private func makeSession(_ account: Account) -> AccountSession {
+        let session = AccountSession(account: account, services: services, events: self)
+        session.onWipeOrdered = { [weak self, weak session] password in
+            if let session { await self?.wipeOrdered(session, confirmedFor: password) }
+        }
+        return session
     }
 
     /// Checks again, because another sign-in of the same user can finish while the password is saved.
@@ -367,6 +439,16 @@ enum AccountError: LocalizedError, Equatable {
                     userID: current.userID, displayName: user.displayName
                 )
                 let previous = try await savedPassword(of: account.id)
+                // An order for the former password would be lost with it.
+                if let previous, try await services.server(current.server, current.loginName, previous).isWipeOrdered() {
+                    // While a removal is being decided, the order waits for the decision.
+                    if heldAccounts.contains(session.id) {
+                        heldOrders[session.id] = previous
+                        throw AccountError.wipeOrdered
+                    }
+                    guard await beginWipe(of: session) else { throw AccountError.wipeNotSaved }
+                    throw AccountError.wipeOrdered
+                }
                 try await savePassword(result.appPassword, for: account.id)
                 do {
                     try save((accounts ?? []).map { $0.id == account.id ? account : $0 })
@@ -394,15 +476,26 @@ enum AccountError: LocalizedError, Equatable {
 
     /// Returns the location of the files that were not uploaded yet, if there were any.
     /// Once it has begun, it finishes even if its caller is cancelled.
-    func removeAccount(_ session: AccountSession) async throws -> URL? {
+    func removeAccount(_ session: AccountSession, isServerAsked: Bool = false) async throws -> URL? {
         try Task.checkCancellation()
-        return try await Task { try await changing(session) { try await remove(session) } }.value
+        return try await Task {
+            try await changing(session) { try await remove(session, isServerAsked: isServerAsked) }
+        }.value
     }
 
-    private func remove(_ session: AccountSession) async throws -> URL? {
+    private func remove(_ session: AccountSession, isServerAsked: Bool) async throws -> URL? {
         removalRecords[session.id] = nil
         passwordWarnings[session.id] = nil
         try checkSavedList()
+        // A removal by hand is no way around an order. Whoever removes an account is told that changes are kept, so
+        // an order found now keeps them.
+        var isOrdered = false
+        if !isServerAsked { isOrdered = await askAboutWipe(session) == .ordered }
+        if let held = heldOrders[session.id], !isOrdered { isOrdered = (try? await savedPassword(of: session.id)) == held }
+        if isOrdered {
+            guard await beginWipe(of: session, keepingChanges: true) else { throw AccountError.wipeNotSaved }
+            return nil
+        }
         if await !session.deletePassword() {
             // Not a reason to keep the account: macOS preserves pending changes by itself, and the password is
             // revoked below. A folder that is turned off never has an engine to ask.
@@ -437,6 +530,8 @@ enum AccountError: LocalizedError, Equatable {
         session.releaseFormerPasswords()
         session.stop()
         sessions.removeAll { $0 === session }
+        // Before the server is asked for anything, because the folder's database holds names of files.
+        deleteSupportFiles(of: account.id)
 
         if await !revokePassword(ofRemoved: account) {
             followRevocations(startingAfter: Self.firstRevocationPause)
@@ -449,7 +544,6 @@ enum AccountError: LocalizedError, Equatable {
                 if failure == nil { failure = .passwordNotRevoked(server: account.serverLabel) }
             }
         }
-        deleteSupportFiles(of: account.id)
         if failure == nil, let problem = preservedFiles.last(where: { $0.removalID == folder.id })?.problem {
             failure = .preservedIncompletely(problem)
         }
@@ -457,10 +551,270 @@ enum AccountError: LocalizedError, Equatable {
         return location
     }
 
+    // MARK: - Remote wipe
+
+    private func wipeOrdered(_ session: AccountSession, confirmedFor password: String) async {
+        if heldAccounts.contains(session.id) {
+            heldOrders[session.id] = password
+            return
+        }
+        // A busy account is asked about again at the next refusal.
+        try? await changing(session) {
+            // The answer is for one app password, which can have been replaced since.
+            guard try await savedPassword(of: session.id) == password else { return }
+            await beginWipe(of: session)
+        }
+    }
+
+    /// Asks whether the server orders the account wiped, and gives up after a few seconds.
+    func askAboutWipe(_ session: AccountSession) async -> WipeAnswer {
+        // Without a password there is nothing to ask with.
+        guard let password = try? await savedPassword(of: session.id) else { return .notOrdered }
+        let account = session.account
+        let server = services.server(account.server, account.loginName, password)
+        let (answers, answer) = AsyncStream.makeStream(of: WipeAnswer.self)
+        // Not a task group, which would wait for a request that does not end when cancelled.
+        let question = Task {
+            do {
+                answer.yield(try await server.isWipeOrdered() ? .ordered : .notOrdered)
+            } catch {
+                answer.yield(.silent)
+            }
+        }
+        let limit = Task { [sleep = services.sleepBeforeGivingUpOnRemovalQuestion] in
+            await sleep(Self.removalQuestionLimit)
+            answer.yield(.silent)
+        }
+        defer {
+            question.cancel()
+            limit.cancel()
+        }
+        for await first in answers { return first }
+        return .silent
+    }
+
+    /// An order that comes while the user decides on a removal waits for the decision.
+    func holdOrders(of id: Account.ID) {
+        heldAccounts.insert(id)
+    }
+
+    func releaseOrders(of id: Account.ID) async {
+        heldAccounts.remove(id)
+        guard let password = heldOrders.removeValue(forKey: id),
+              let session = sessions.first(where: { $0.id == id }) else { return }
+        await wipeOrdered(session, confirmedFor: password)
+    }
+
+    /// Carries out an order the user has just been told about.
+    func carryOutOrder(_ session: AccountSession, keepingChanges: Bool) async {
+        try? await changing(session) { _ = await beginWipe(of: session, keepingChanges: keepingChanges) }
+    }
+
+    /// Nothing is removed before the order is saved, so that it survives the app. The next refusal tries again.
+    @discardableResult
+    private func beginWipe(of session: AccountSession, keepingChanges: Bool? = nil) async -> Bool {
+        let account = session.account
+        let wipe = PendingWipe(
+            account: account, keepsChanges: keepingChanges ?? keepsChangesOnWipe,
+            followsDamagedList: services.wipes.hasBeenDamaged
+        )
+        guard hasReadWipes, saveWipes(wipes.filter { $0.account.id != session.id } + [wipe]) else {
+            if unsavedOrders.insert(account.id).inserted {
+                // Under the account's identifier, so that a later run can take it back.
+                note(
+                    "Your server ordered this account to be wiped from this Mac, but Bruma could not save the order, so nothing was removed. It tries again.",
+                    accountName: account.displayName, server: account.serverLabel, id: account.id
+                )
+            }
+            return false
+        }
+        unsavedOrders.remove(account.id)
+        dismissIfListed(account.id)
+        session.releaseFormerPasswords()
+        session.stop()
+        sessions.removeAll { $0 === session }
+        // It stays in the saved list until the wipe ends.
+        accounts?.removeAll { $0.id == session.id }
+        followWipe(session.id)
+        return true
+    }
+
+    private func dismissIfListed(_ id: PreservedFiles.ID) {
+        guard preservedFiles.contains(where: { $0.id == id }) else { return }
+        do {
+            try dismissPreservedFiles(id)
+        } catch {
+            logger.error("Could not dismiss a message: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    private func followWipes() {
+        for wipe in wipes { followWipe(wipe.account.id) }
+    }
+
+    private func followWipe(_ id: Account.ID) {
+        guard wipeTasks[id] == nil else { return }
+        wipeTasks[id] = Task { [weak self, sleep = services.sleepBetweenWipeChecks] in
+            var pause = Self.firstRevocationPause
+            while !Task.isCancelled {
+                // Not held during the pause, so that the model can go.
+                if await self?.carryOutWipe(of: id) != false { break }
+                await sleep(pause)
+                pause = min(pause * 2, Self.longestRevocationPause)
+            }
+            self?.wipeTasks[id] = nil
+        }
+    }
+
+    /// Goes as far as it can from where the saved order stands. Returns whether nothing is left to do.
+    private func carryOutWipe(of id: Account.ID) async -> Bool {
+        guard var wipe = wipes.first(where: { $0.account.id == id }) else { return true }
+        let account = wipe.account
+        if !wipe.isWiped {
+            do {
+                if let folder = try await services.folders.folders()[id] {
+                    // The extension goes with its folder, so its password is deleted first. It may not run for a
+                    // folder that is turned off, and then nothing can be known about its copy.
+                    let isForgotten = await makeEngineForget(folder)
+                    // A failure stays known if the folder is turned off before the next try.
+                    if isForgotten || folder.isEnabled {
+                        wipe.mayKeepExtensionPassword = !isForgotten
+                        guard update(wipe) else { return false }
+                    }
+                    if !isForgotten, folder.isEnabled, failedForgets.insert(id).inserted { return false }
+                }
+                if wipe.keepsChanges {
+                    let removed = try await services.folders.removeFolder(id: id)
+                    if let outcome = Self.outcome(of: removed) {
+                        wipe.outcome = outcome
+                        guard update(wipe) else { return false }
+                    }
+                    record(removed, accountName: account.displayName, server: account.serverLabel)
+                } else {
+                    try await services.folders.eraseFolder(id: id)
+                }
+                try services.folders.deleteSupportFiles(id: id)
+            } catch {
+                logger.error("Could not wipe an account: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+                if delayedWipes.insert(id).inserted { tellDelayed(wipe, by: error) }
+                return false
+            }
+            // Before it counts as done, so that the user is told also if the app ends here.
+            tellWiped(wipe)
+            wipe.isWiped = true
+            guard update(wipe) else { return false }
+        }
+        if !wipe.mayKeepExtensionPassword {
+            do {
+                // Without the password there is nothing to report with.
+                if let password = try await savedPassword(of: id) {
+                    try await services.server(account.server, account.loginName, password).reportWipe()
+                }
+            } catch {
+                logger.error("Could not report a wipe: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+                return false
+            }
+        }
+        guard await deletePassword(of: id), saveWipes(wipes.filter { $0.account.id != id }) else { return false }
+        // Now the saved list can drop it. A list which cannot be saved drops it at a later launch.
+        do {
+            if let accounts { try save(accounts) }
+        } catch {
+            logger.error("Could not save the removal of a wiped account: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+        return true
+    }
+
+    /// The extension keeps its own copy of the password. Returns whether it says that it deleted it.
+    private func makeEngineForget(_ folder: AccountFolder) async -> Bool {
+        let engine = services.engine(folder.domain, self)
+        defer { engine.invalidate() }
+        do {
+            try await engine.connect()
+        } catch {
+            logger.error("No connection to delete the password: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            return false
+        }
+        return await engine.deletePassword()
+    }
+
+    /// Nil for a folder of which the removal knows nothing, which has no name.
+    private static func outcome(of removed: RemovedFolder) -> PendingWipe.Outcome? {
+        guard !removed.name.isEmpty else { return nil }
+        let files = PreservedFiles(
+            accountName: "", server: nil, location: removed.preserved, separateItems: removed.separateItems,
+            lostItems: removed.lostItems, notes: removed.notes
+        )
+        return PendingWipe.Outcome(
+            preserved: removed.preserved, holdsNoFiles: removed.holdsNoFiles, problem: files.problem,
+            isLocationUnknown: removed.notes.contains(.locationUnknown)
+        )
+    }
+
+    private func tellDelayed(_ wipe: PendingWipe, by error: any Error) {
+        // The errors of a removal by hand speak of an account that is still listed.
+        let reason = switch error as? FolderRemovalError {
+            case let .unreadable(path):
+                " “\(path)” in its folder cannot be read. Select it in Finder and choose File > Get Info to change its permissions."
+            case let .folderUnreadable(name):
+                " Its folder “\(name)” cannot be read. Select it in Finder and choose File > Get Info to change its permissions."
+            default: ""
+        }
+        note(
+            "Your server ordered this account to be wiped from this Mac, which is not done yet. Bruma tries again.\(reason)",
+            accountName: wipe.account.displayName, server: wipe.account.serverLabel, id: wipe.account.id
+        )
+    }
+
+    private func tellWiped(_ wipe: PendingWipe) {
+        let account = wipe.account
+        dismissIfListed(wipe.account.id)
+        let message = RemovalPrompt.wiped(
+            name: account.displayName, server: account.serverLabel, keptChanges: wipe.keepsChanges, outcome: wipe.outcome,
+            isReported: !wipe.mayKeepExtensionPassword, followsDamagedList: wipe.followsDamagedList
+        )
+        note(
+            message, accountName: account.displayName, server: account.serverLabel, id: wipe.noticeID,
+            location: wipe.outcome?.preserved, isWipeOrder: true
+        )
+    }
+
+    private func readWipes() {
+        do {
+            wipes = try services.wipes.load()
+            hasReadWipes = true
+        } catch {
+            logger.error("Could not read the ordered wipes: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    @discardableResult
+    private func saveWipes(_ changed: [PendingWipe]) -> Bool {
+        do {
+            try services.wipes.save(changed)
+            wipes = changed
+            return true
+        } catch {
+            logger.error("Could not save an ordered wipe: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            return false
+        }
+    }
+
+    @discardableResult
+    private func update(_ wipe: PendingWipe) -> Bool {
+        saveWipes(wipes.map { $0.account.id == wipe.account.id ? wipe : $0 })
+    }
+
     /// Lists a message about a removal until the user dismisses it.
     @discardableResult
-    func note(_ message: String, accountName: String, server: String) -> PreservedFiles.ID {
-        let files = PreservedFiles(accountName: accountName, server: server, location: nil, message: message)
+    func note(
+        _ message: String, accountName: String, server: String, id: PreservedFiles.ID = UUID(), location: URL? = nil,
+        isWipeOrder: Bool = false
+    ) -> PreservedFiles.ID {
+        let files = PreservedFiles(
+            id: id, accountName: accountName, server: server, location: location, message: message, isWipeOrder: isWipeOrder
+        )
+        preservedFiles.removeAll { $0.id == files.id }
         preservedFiles.append(files)
         do {
             try services.preservedFiles.add(files)
@@ -541,8 +895,11 @@ enum AccountError: LocalizedError, Equatable {
 
     private func save(_ changed: [Account]) throws {
         try checkSavedList()
-        try services.store.save(changed)
-        savedAccounts = changed
+        // An account being wiped stays listed, so that a lost order leaves an account to ask the server about.
+        let wiping = wipes.map(\.account)
+        let listed = changed.filter { account in !wiping.contains { $0.id == account.id } } + wiping
+        try services.store.save(listed)
+        savedAccounts = listed
         accounts = changed
     }
 
@@ -566,7 +923,7 @@ enum AccountError: LocalizedError, Equatable {
     func reportCredentials() async -> (credentials: [ReportCredential], isComplete: Bool) {
         var credentials: [ReportCredential] = []
         var isComplete = true
-        for account in sessions.map(\.account) + accountsToRevoke {
+        for account in sessions.map(\.account) + accountsToRevoke + wipes.map(\.account) {
             do {
                 guard let password = try await savedPassword(of: account.id) else { continue }
                 credentials.append(ReportCredential(
@@ -638,6 +995,7 @@ enum AccountError: LocalizedError, Equatable {
         return error as? ServerError == .unauthorized
     }
 
+    private static let removalQuestionLimit = Duration.seconds(5)
     private static let firstFolderPause = Duration.seconds(2)
     private static let longestFolderPause = Duration.seconds(60)
     private static let firstRevocationPause = Duration.seconds(60)

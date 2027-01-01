@@ -371,7 +371,7 @@ struct AppModelTests {
         #expect(try await model.removeAccount(session) == preserved)
 
         #expect(world.journal.entries == [
-            "delete engine password", "remove folder", "revoke password", "delete password", "delete support files",
+            "delete engine password", "remove folder", "delete support files", "revoke password", "delete password",
         ])
         #expect(world.servers.revoked == ["secret"])
         #expect(model.sessions.isEmpty)
@@ -435,7 +435,7 @@ struct AppModelTests {
         _ = try await model.removeAccount(session)
         #expect(model.sessions.isEmpty)
         #expect(try world.store.load().isEmpty)
-        #expect(world.journal.entries.last == "delete support files")
+        #expect(world.journal.entries == ["delete engine password", "remove folder", "delete support files", "revoke password"])
     }
 
     @Test(arguments: [ServerError.unreachable, .unavailable, .unexpectedResponse(429)])
@@ -856,7 +856,7 @@ struct AppModelTests {
         _ = try await removal.value
 
         #expect(world.journal.entries == [
-            "delete engine password", "remove folder", "revoke password", "delete password", "delete support files",
+            "delete engine password", "remove folder", "delete support files", "revoke password", "delete password",
         ])
         #expect(model.sessions.isEmpty)
         #expect(try world.store.load().isEmpty)

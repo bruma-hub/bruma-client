@@ -20,6 +20,8 @@ public struct PreservedFiles: Codable, Identifiable, Hashable, Sendable {
     public let message: String?
     /// The folder at `location` holds links and empty folders only.
     public let holdsNoFiles: Bool
+    /// The message says that the server ordered an account wiped; it is also shown by itself.
+    public let isWipeOrder: Bool
     public let accountName: String
     /// Unknown for a folder that had no account.
     public let server: String?
@@ -35,7 +37,7 @@ public struct PreservedFiles: Codable, Identifiable, Hashable, Sendable {
     public let removalID: UUID?
 
     private enum CodingKeys: String, CodingKey {
-        case id, message, holdsNoFiles, accountName, server, location, separateItems, lostItems, notes, date
+        case id, message, holdsNoFiles, isWipeOrder, accountName, server, location, separateItems, lostItems, notes, date
         case removalID = "folderID"
     }
 
@@ -44,11 +46,12 @@ public struct PreservedFiles: Codable, Identifiable, Hashable, Sendable {
     public init(
         id: UUID = UUID(), accountName: String, server: String?, location: URL?, separateItems: URL? = nil,
         lostItems: [String] = [], notes: Set<Note> = [], date: Date = .now, removalID: UUID? = nil,
-        message: String? = nil, holdsNoFiles: Bool = false
+        message: String? = nil, holdsNoFiles: Bool = false, isWipeOrder: Bool = false
     ) {
         self.id = id
         self.message = message
         self.holdsNoFiles = holdsNoFiles
+        self.isWipeOrder = isWipeOrder
         self.accountName = accountName
         self.server = server
         self.location = location
@@ -89,6 +92,7 @@ public struct PreservedFiles: Codable, Identifiable, Hashable, Sendable {
         id = try values.decode(UUID.self, forKey: .id)
         message = try values.decodeIfPresent(String.self, forKey: .message)
         holdsNoFiles = try values.decodeIfPresent(Bool.self, forKey: .holdsNoFiles) ?? false
+        isWipeOrder = try values.decodeIfPresent(Bool.self, forKey: .isWipeOrder) ?? false
         accountName = try values.decode(String.self, forKey: .accountName)
         server = try values.decodeIfPresent(String.self, forKey: .server)
         location = try values.decodeIfPresent(URL.self, forKey: .location)

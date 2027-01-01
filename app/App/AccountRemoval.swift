@@ -16,7 +16,7 @@ import OSLog
 
     /// What there is to say after a removal. It stays until the user has answered it.
     struct Result: Identifiable, Equatable {
-        let id = UUID()
+        var id = UUID()
         let prompt: RemovalPrompt
         let location: URL?
         /// The account as the question named it.
@@ -25,10 +25,21 @@ import OSLog
         var records: [PreservedFiles.ID] = []
     }
 
-    private(set) var results: [Result] = []
+    var results: [Result] {
+        model.wipeNotices.map {
+            Result(
+                id: $0.id, prompt: .wipeNotice($0.message ?? "", location: $0.location), location: $0.location,
+                account: "\($0.accountName) — \($0.server ?? "")", records: [$0.id]
+            )
+        } + removalResults
+    }
+
+    private var removalResults: [Result] = []
 
     /// The account being removed, after the user said so.
     private(set) var removing: Account.ID?
+    /// The account whose server is being asked before the removal.
+    private(set) var asking: Account.ID?
     @ObservationIgnored private var isAtWork = false
     @ObservationIgnored private let model: AppModel
 
@@ -48,7 +59,7 @@ import OSLog
                 }
             }
         }
-        results.removeAll { $0.id == result.id }
+        removalResults.removeAll { $0.id == result.id }
     }
 
     func remove(_ session: AccountSession, with actions: Actions) async {
@@ -58,7 +69,22 @@ import OSLog
             isAtWork = false
             removing = nil
         }
-        guard await confirms(session, with: actions) else { return }
+        let id = session.id
+        model.holdOrders(of: id)
+        // After the removal, or after the user decided against it.
+        defer { Task { [model] in await model.releaseOrders(of: id) } }
+        asking = id
+        let answer = await model.askAboutWipe(session)
+        asking = nil
+        if answer == .ordered {
+            let keepsChanges = model.keepsChangesOnWipe
+            _ = await actions.ask(.wipeAhead(
+                name: model.dialogName(of: session), server: session.account.serverLabel, keepsChanges: keepsChanges
+            ))
+            await model.carryOutOrder(session, keepingChanges: keepsChanges)
+            return
+        }
+        guard await confirms(session, with: actions, isServerSilent: answer == .silent) else { return }
 
         removing = session.id
         // Before the removal, while the accounts it could be taken for are all there.
@@ -66,7 +92,7 @@ import OSLog
         let listName = model.listName(of: session)
         let name = "\(model.dialogName(of: session)) — \(server)"
         do {
-            guard let location = try await model.removeAccount(session) else { return }
+            guard let location = try await model.removeAccount(session, isServerAsked: true) else { return }
             let holdsNoFiles = model.removalRecords[session.id]?.holdsNoFiles == true
             tell(.preserved(in: location, holdsNoFiles: holdsNoFiles), account: name, location: location)
         } catch {
@@ -84,7 +110,7 @@ import OSLog
             var isListed = error is CancellationError
             var isAboutPassword = false
             switch error as? AccountError {
-                case .preservedIncompletely: isListed = true
+                case .preservedIncompletely, .wipeNotSaved: isListed = true
                 case .passwordNotRevoked: (isListed, isAboutPassword) = (true, true)
                 default: break
             }
@@ -103,15 +129,16 @@ import OSLog
 
     // Not a modal alert, which would hold up every other account, and can be hidden behind other apps.
     private func tell(_ prompt: RemovalPrompt, account: String, location: URL?, records: [PreservedFiles.ID] = []) {
-        results.append(Result(prompt: prompt, location: location, account: account, records: records))
+        removalResults.append(Result(prompt: prompt, location: location, account: account, records: records))
     }
 
-    private func confirms(_ session: AccountSession, with actions: Actions) async -> Bool {
+    private func confirms(_ session: AccountSession, with actions: Actions, isServerSilent: Bool) async -> Bool {
         while true {
             await session.refreshFolder()
             let folder = session.folderState
             let answer = await actions.ask(.confirmation(
-                name: model.dialogName(of: session), server: session.account.serverLabel, folder: folder
+                name: model.dialogName(of: session), server: session.account.serverLabel, folder: folder,
+                isServerSilent: isServerSilent
             ))
             if answer == .openSystemSettings { actions.openSystemSettings() }
             if answer == .openFinder { await actions.openFinder(session) }

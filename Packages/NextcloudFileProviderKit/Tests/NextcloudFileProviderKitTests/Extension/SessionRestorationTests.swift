@@ -695,6 +695,23 @@ final class SessionRestorationTests: Sendable {
         #expect(try database.openFailures().totalCount == 0)
     }
 
+    @Test func forgettingTheSessionKeepsTheListOfFailures() async throws {
+        saveSession()
+        let provider = makeProvider()
+        defer { provider.invalidate() }
+        _ = try await provider.awaitAccount()
+        let database = try #require(provider.dbManager)
+        provider.failureLog.record(NSFileProviderError(.serverUnreachable), of: .init(kind: .create, item: .init("new"), parent: .rootContainer, name: "private.txt"))
+
+        var forgotten: Bool?
+        provider.forgetSession { forgotten = $0 }
+
+        #expect(forgotten == true)
+        #expect(LoginKeychainFixture.count(service: id) == 0)
+        #expect(provider.ncAccount == nil)
+        #expect(try database.openFailures().totalCount == 1)
+    }
+
     /// The setup had authenticated its account right before the removal.
     @Test func aSetupOvertakenByTheRemovalPublishesNoDatabase() async throws {
         saveSession()

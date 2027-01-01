@@ -32,6 +32,20 @@ struct AccountSettingsTests {
         #expect(prompt.buttons == [.openSystemSettings, .openFinder, .remove, .cancel])
     }
 
+    @Test func aWipeSaysWhatWasKeptOnlyWhenItIsKnown() {
+        func message(_ outcome: PendingWipe.Outcome?, keeps: Bool = true) -> String {
+            RemovalPrompt.wiped(name: "Ana Ruiz", server: "cloud.example.com", keptChanges: keeps, outcome: outcome)
+        }
+        let none = "macOS returned no folder"
+        #expect(message(PendingWipe.Outcome(preserved: location)).contains("are in “/Users/ana/kept”."))
+        #expect(message(PendingWipe.Outcome(preserved: nil)).contains(none))
+        #expect(!message(PendingWipe.Outcome(preserved: nil, isLocationUnknown: true)).contains(none))
+        #expect(!message(nil).contains(none))
+        #expect(message(nil).contains("does not know"))
+        #expect(message(PendingWipe.Outcome(preserved: nil, problem: "A link was lost.")).contains("A link was lost."))
+        #expect(message(nil, keeps: false).contains("were erased"))
+    }
+
     @Test func preservedFilesAreNamedWithTheirPlace() {
         let prompt = RemovalPrompt.preserved(in: location)
         #expect(prompt.title == "Some changes were not uploaded")

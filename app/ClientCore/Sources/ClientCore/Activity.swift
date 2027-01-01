@@ -295,6 +295,15 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
     }
 
     private static func row(for files: PreservedFiles, account: String) -> ActivityRow {
+        if files.isWipeOrder, let message = files.message {
+            var row = ActivityRow(
+                id: "preserved-\(files.id)", section: .needsAttention, name: "\(account) removed by your server",
+                detail: message
+            )
+            if let folder = files.location { row.buttons.append(ActivityButton(title: "Show in Finder", action: .showFolder(folder))) }
+            row.buttons.append(ActivityButton(title: "Dismiss", action: .dismissPreserved(files.id)))
+            return row
+        }
         if let message = files.message {
             return ActivityRow(
                 id: "preserved-\(files.id)", section: .needsAttention, name: "Removing \(account)",

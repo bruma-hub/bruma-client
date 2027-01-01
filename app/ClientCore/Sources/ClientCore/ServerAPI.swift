@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 Bruma project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+public struct ServerUser: Sendable, Equatable {
+    public let id, displayName: String
+
+    public init(id: String, displayName: String) {
+        self.id = id
+        self.displayName = displayName
+    }
+}
+
+public struct ServerAPI: Sendable {
+    private let server: URL
+    private let authorization: String
+    private let http: any HTTPClient
+
+    public init(server: URL, loginName: String, password: String, http: any HTTPClient) {
+        self.server = server
+        authorization = "Basic " + Data("\(loginName):\(password)".utf8).base64EncodedString()
+        self.http = http
+    }
+
+    public func currentUser() async throws(ServerError) -> ServerUser {
+        let url = server.appending(path: "ocs/v2.php/cloud/user")
+            .appending(queryItems: [URLQueryItem(name: "format", value: "json")])
+        let (body, status) = try await http.successfulResponse(to: request("GET", url))
+        guard let user = try? JSONDecoder().decode(UserResponse.self, from: body).ocs.data else {
+            throw .unexpectedResponse(status)
+        }
+        return ServerUser(id: user.id, displayName: user.displayName)
+    }
+
+    public func rootETag(userID: String) async throws(ServerError) -> String {
+        var propfind = request("PROPFIND", filesURL(userID: userID))
+        propfind.setValue("0", forHTTPHeaderField: "Depth")
+        propfind.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        propfind.httpBody = Data(#"<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#.utf8)
+        let (body, status) = try await http.successfulResponse(to: propfind)
+
+        let document = try? XMLDocument(data: body, options: .nodeLoadExternalEntitiesNever)
+        let property = try? document?.nodes(forXPath: "//*[local-name()='getetag']").first
+        let etag = property?.stringValue?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? ""
+        guard !etag.isEmpty else { throw .unexpectedResponse(status) }
+        return etag
+    }
+
+    public func revokePassword() async throws(ServerError) {
+        let url = server.appending(path: "ocs/v2.php/core/apppassword")
+        _ = try await http.successfulResponse(to: request("DELETE", url))
+    }
+
+    private func request(_ method: String, _ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        request.setValue("true", forHTTPHeaderField: "OCS-APIRequest")
+        return request
+    }
+
+    // A user ID may contain characters, "/" included, that must stay within one path segment.
+    private func filesURL(userID: String) -> URL {
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let segment = userID.addingPercentEncoding(withAllowedCharacters: unreserved)!
+        var components = URLComponents(url: server.appending(path: "remote.php/dav/files"), resolvingAgainstBaseURL: false)!
+        components.percentEncodedPath += "/\(segment)/"
+        return components.url!
+    }
+
+    private struct UserResponse: Decodable {
+        struct OCS: Decodable {
+            struct User: Decodable {
+                enum CodingKeys: String, CodingKey {
+                    case id
+                    case displayName = "display-name"
+                }
+
+                let id, displayName: String
+            }
+
+            let data: User
+        }
+
+        let ocs: OCS
+    }
+}

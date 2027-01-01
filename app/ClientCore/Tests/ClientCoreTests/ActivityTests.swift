@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 Bruma project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+@testable import ClientCore
+import Foundation
+import Testing
+
+struct ActivityTests {
+    private let date = Date(timeIntervalSinceReferenceDate: 0)
+
+    private func question(_ situation: Question.Situation, id: String = "q") -> Question {
+        Question(id: id, situation: situation, name: "Plan.pdf", path: "Docs/Plan.pdf", revision: 3, date: date)
+    }
+
+    private func rows(
+        _ change: (inout AccountActivity) -> Void, preserved: [PreservedFiles] = []
+    ) -> [ActivityRow] {
+        var account = AccountActivity(id: UUID(), name: "Ana")
+        change(&account)
+        return ActivityRow.rows(of: [account], preserved: preserved)
+    }
+
+    @Test func whatTheCutListsLeaveOutIsSaid() {
+        #expect(rows { $0.unlistedQuestions = 0; $0.unlistedWaiting = 0 }.isEmpty)
+        let one = rows { $0.unlistedQuestions = 1; $0.unlistedWaiting = 1 }
+        #expect(one.map(\.section) == [.needsAttention, .waiting])
+        #expect(one.map(\.detail) == ["1 more question is not listed here.", "1 more item is waiting than this section lists."])
+        #expect(one.map { $0.buttons.map(\.action) } == [[.showNextQuestions], []])
+        #expect(rows { $0.unlistedProblems = 1500 }.map(\.detail) == ["1500 more items that are not synced are not listed here."])
+        let more = rows { $0.unlistedQuestions = 501; $0.unlistedWaiting = 2 }
+        #expect(more.map(\.detail) == ["501 more questions are not listed here.", "2 more items are waiting than this section lists."])
+    }
+
+    @Test func aFolderMacOSHasNotReadAgainCanBeAskedFor() throws {
+        let row = try #require(rows { $0.isAwaitingImport = true }.first)
+        #expect(row.section == .waiting)
+        #expect(row.name == "Ana")
+        #expect(row.detail == "macOS has not read this folder again.")
+        #expect(row.buttons.map(\.title) == ["Ask macOS Again"])
+        #expect(row.buttons.map(\.action) == [.askMacOSAgain])
+        #expect(rows { $0.isAwaitingImport = false }.isEmpty)
+        #expect(row.note == nil)
+        #expect(rows { $0.isAwaitingImport = true; $0.hasAskedMacOS = true }.first?.note == "macOS was asked.")
+        let withoutDatabase = rows { $0.isAwaitingImport = true; $0.databaseProblem = DatabaseProblem(kind: .missing) }
+        #expect(!withoutDatabase.contains { $0.buttons.map(\.action) == [.askMacOSAgain] })
+    }
+
+    @Test func aQuestionHasItsChoicesAsButtons() throws {
+        let row = try #require(rows { $0.questions = [question(.fileDeletedThere)] }.first)
+        #expect(row.section == .needsAttention)
+        #expect(row.buttons.map(\.title) == ["Upload Again", "Discard", "Show in Finder"])
+        #expect(row.buttons.map(\.action) == [.answer(.uploadAgain, revision: 3), .answer(.discard, revision: 3), .showInFinder])
+    }
+
+    @Test func everyRowHasAnIdentifierOfItsOwn() {
+        let list = rows {
+            // A refused deletion, and then a refused edit of the item that came back.
+            $0.questions = [question(.deletedHereChangedThere), question(.notPermitted)]
+            $0.problems = [
+                SyncProblem(path: "a", name: "", failure: .temporary, isReading: true),
+                SyncProblem(path: "b", name: "", failure: .temporary, isReading: true),
+            ]
+            $0.queue = [
+                QueueItem(id: "1", name: "c", path: "c", state: .inProgress, kind: .upload),
+                QueueItem(id: "1", name: "c", path: "c", state: .waiting(since: date), kind: .upload),
+            ]
+        }
+        #expect(list.count == 5)
+        #expect(Set(list.map(\.id)).count == 5)
+        #expect(list.filter { $0.section == .inProgress }.count == 1)
+    }
+
+    @Test func savingAndShowingAreNotSentToTheEngine() throws {
+        let refused = try #require(rows { $0.questions = [question(.notPermitted)] }.first)
+        #expect(refused.buttons.map(\.action) == [.answer(.tryAgain, revision: 3), .saveACopy, .showInFinder])
+        let other = try #require(rows { $0.questions = [question(.refused)] }.first)
+        #expect(other.buttons.map(\.action) == [.answer(.tryAgain, revision: 3), .showInFinder])
+    }
+
+    @Test func keepMineNeedsTheServer() throws {
+        let copy = Question.Copy(id: "c", name: "Plan (conflicted copy).pdf", path: "p", digest: "d")
+        let row = try #require(rows {
+            $0.questions = [question(.changedOnBothSides(copy))]
+            $0.isServerAvailable = false
+        }.first)
+        let keepMine = try #require(row.buttons.first { $0.title == "Keep Mine" })
+        #expect(!keepMine.isEnabled)
+        #expect(row.note == "Keep Mine needs the server. Keep the Server’s moves your version to the Trash.")
+        #expect(row.buttons.filter(\.isEnabled).map(\.title) == ["Keep Both", "Keep the Server’s", "Show in Finder"])
+    }
+
+    @Test func aHeldItemIsListedOnce() {
+        let problem = SyncProblem(path: "Docs/Plan.pdf", name: "Plan.pdf", reason: "refused", itemIdentifier: "q")
+        let list = rows {
+            $0.questions = [question(.notPermitted)]
+            $0.problems = [problem]
+            $0.queue = [QueueItem(id: "q", name: "Plan.pdf", path: "Docs/Plan.pdf", state: .waiting(since: date), kind: .upload)]
+        }
+        #expect(list.map(\.section) == [.needsAttention])
+        #expect(list.first?.cancel == nil)
+    }
+
+    @Test func theQueueSaysWhatWaitsAndWhatRuns() {
+        let list = rows {
+            $0.queue = [
+                QueueItem(id: "1", name: "a", path: "a", state: .inProgress, kind: .upload),
+                QueueItem(id: "2", name: "b", path: "b", state: .waiting(since: date)),
+                QueueItem(id: "3", name: "c", path: "c", state: .waiting(since: date), kind: .deletion(toTrash: true), canCancel: false),
+            ]
+            $0.problems = [SyncProblem(path: "b", name: "b", reason: "no space on this Mac", itemIdentifier: "2")]
+        }
+        #expect(list.map(\.section) == [.inProgress, .waiting, .waiting])
+        #expect(list.map(\.detail) == ["Uploading", "no space on this Mac", "Will be deleted when the server is available."])
+        #expect(list.map { $0.cancel != nil } == [true, true, false])
+        // A deleted item is not there to be shown.
+        #expect(list[2].buttons.isEmpty)
+    }
+
+    @Test func aRefusedSignInNeedsAttentionAndOffersIt() throws {
+        let list = rows {
+            $0.queue = [QueueItem(id: "1", name: "a", path: "a", state: .waiting(since: date), kind: .upload)]
+            $0.problems = [SyncProblem(path: "a", name: "a", failure: .signInRequired, itemIdentifier: "1")]
+        }
+        #expect(list.map(\.section) == [.needsAttention])
+        #expect(try #require(list.first).buttons.map(\.action) == [.signIn, .showInFinder])
+    }
+
+    @Test(arguments: [SyncFailure.inTrash, .nameTaken, .refused, .missing])
+    func whatOnlyTheUserCanEndDoesNotWait(failure: SyncFailure) throws {
+        let list = rows {
+            $0.queue = [QueueItem(id: "1", name: "a", path: "a", state: .waiting(since: date), kind: .upload)]
+            $0.problems = [SyncProblem(path: "a", name: "a", failure: failure, itemIdentifier: "1")]
+        }
+        #expect(list.map(\.section) == [.needsAttention])
+        #expect(try #require(list.first).cancel == .cancel)
+    }
+
+    @Test func whatWaitsForAServerWhichDoesNotAnswerAsksForNothing() {
+        let problem = SyncProblem(path: "a", name: "a", reason: "unreachable", waitsForServer: true, itemIdentifier: "1")
+        #expect(rows { $0.problems = [problem] }.map(\.section) == [.needsAttention])
+        #expect(rows { $0.problems = [problem]; $0.isWaitingForServer = true }.map(\.section) == [.waiting])
+    }
+
+    @Test func aDownloadThatWaitsForTheServerSaysSo() {
+        let list = rows {
+            $0.queue = [QueueItem(id: "1", name: "a", path: "a", state: .waiting(since: date))]
+            $0.problems = [SyncProblem(path: "a", name: "a", reason: "unreachable", waitsForServer: true, itemIdentifier: "1")]
+        }
+        #expect(list.map(\.detail) == ["Will download when the server is available."])
+    }
+
+    @Test func aFullServerNeedsAttentionAndCanStillBeCanceled() throws {
+        let list = rows {
+            $0.queue = [QueueItem(id: "1", name: "a", path: "a", state: .waiting(since: date), kind: .upload)]
+            $0.problems = [SyncProblem(path: "a", name: "a", reason: "full", isQuota: true, itemIdentifier: "1")]
+        }
+        let row = try #require(list.first)
+        #expect(list.count == 1)
+        #expect(row.section == .needsAttention)
+        #expect(row.cancel == .cancel)
+    }
+
+    @Test func whatIsOnlyHereCanBeUploaded() throws {
+        let row = try #require(rows { $0.onlyHere = [OnlyHere(id: "1", name: "a", path: "a", revision: 1, date: date)] }.first)
+        #expect(row.section == .onlyOnThisMac)
+        #expect(row.buttons.map(\.action) == [.upload, .showInFinder])
+    }
+
+    @Test func preservedFilesMentionTheHiddenTrash() throws {
+        let files = PreservedFiles(accountName: "Ana", server: "cloud.example.com", location: URL(filePath: "/kept"))
+        let row = try #require(rows({ _ in }, preserved: [files]).first)
+        #expect(row.detail.contains("/kept"))
+        #expect(row.note?.contains(".Trash") == true)
+        #expect(row.buttons.map(\.action) == [.showFolder(URL(filePath: "/kept")), .dismissPreserved(files.id)])
+    }
+
+    @Test func aFolderWithoutFilesIsNotSaidToHoldThem() throws {
+        let files = PreservedFiles(
+            accountName: "Ana", server: "cloud.example.com", location: URL(filePath: "/kept"), holdsNoFiles: true
+        )
+        let row = try #require(rows({ _ in }, preserved: [files]).first)
+        #expect(row.name == "Links and folders kept from “Ana”")
+        #expect(row.detail == "Links and empty folders are in “/kept”.")
+    }
+
+    @Test func aMessageAboutARemovalIsListedUntilDismissed() throws {
+        let files = PreservedFiles(
+            accountName: "Ana", server: "cloud.example.com", location: nil, message: "Its app password still works."
+        )
+        let row = try #require(rows({ _ in }, preserved: [files]).first)
+        #expect(row.name == "Removing “Ana”")
+        #expect(row.detail == "Its app password still works.")
+        #expect(row.buttons.map(\.action) == [.dismissPreserved(files.id)])
+    }
+
+    @Test func keptFilesOfEqualNamesShowTheirServer() {
+        let kept = ["a.example", "b.example"].map { (server: String) in
+            PreservedFiles(accountName: "Ana", server: server, location: URL(filePath: "/\(server)"))
+        }
+        #expect(rows({ _ in }, preserved: kept).map(\.name) == ["Files kept from “Ana” — a.example", "Files kept from “Ana” — b.example"])
+    }
+
+    @Test func theDatabaseQuestionComesBeforeTheKeptFiles() {
+        let files = PreservedFiles(accountName: "Old", server: "cloud.example.com", location: URL(filePath: "/kept"))
+        let list = rows({ $0.databaseProblem = DatabaseProblem(kind: .missing) }, preserved: [files, files])
+        #expect(list.map(\.name) == ["Ana", "Files kept from “Old”", "Files kept from “Old”"])
+    }
+
+    /// The engine never tries such a folder again.
+    @Test func aFolderTheServerNoLongerHasIsNotSaidToBeTriedAgain() {
+        let problem = SyncProblem(path: "Gone", name: "Gone", failure: .neverDownloaded, isReading: true)
+        #expect(problem.reason == "This cannot be opened. The server no longer has it, and it is not on this Mac.")
+    }
+
+    @Test func problemsOfTheAppComeFirst() {
+        let rows = ActivityRow.rows(of: [], appProblems: ["The list of accounts could not be read."])
+        #expect(rows.map(\.section) == [.needsAttention])
+        #expect(rows.first?.buttons.isEmpty == true)
+    }
+
+    @Test func withSeveralAccountsARowNamesItsAccount() {
+        var first = AccountActivity(id: UUID(), name: "Ana")
+        first.excluded = [SyncProblem(path: "x", name: "x", reason: "Ignored.")]
+        let second = AccountActivity(id: UUID(), name: "Team")
+        #expect(ActivityRow.rows(of: [first, second]).map(\.detail) == ["Ignored. — Ana"])
+        #expect(ActivityRow.rows(of: [first]).map(\.detail) == ["Ignored."])
+    }
+
+    @Test func theDatabaseQuestionSaysWhatIsLostBeforeItIsAnswered() throws {
+        let problem = DatabaseProblem(kind: .damaged(.init(items: 2)))
+        let row = try #require(rows { $0.databaseProblem = problem }.first)
+        #expect(row.section == .needsAttention)
+        #expect(row.detail == "The sync information for “Ana” is damaged.")
+        #expect(row.note == problem.summary)
+        #expect(row.buttons.map(\.title) == ["Repair", "Not Now"])
+        #expect(row.buttons.map(\.action) == [.answerDatabase(.repair), .answerDatabase(.notNow)])
+        #expect(row.buttons.first?.confirmation?.message == problem.consequence)
+        #expect(row.buttons.last?.confirmation == nil)
+    }
+
+    static let confirmations: [(DatabaseProblem.Kind, [String], Int)] = [
+        (.missing, ["Rebuild", "Not Now"], 1),
+        (.newerVersion, ["Rebuild", "Not Now"], 1),
+        (.cannotOpen(reason: "full"), ["Try Again"], 0),
+        (.damaged(.init()), ["Repair", "Not Now"], 0),
+    ]
+
+    @Test(arguments: confirmations)
+    func onlyWhatLosesSomethingIsConfirmed(row: (DatabaseProblem.Kind, [String], Int)) {
+        let (kind, titles, confirmed) = row
+        let buttons = rows { $0.databaseProblem = DatabaseProblem(kind: kind) }.first?.buttons ?? []
+        #expect(buttons.map(\.title) == titles)
+        #expect(buttons.filter { $0.confirmation != nil }.count == confirmed)
+    }
+
+    @Test func lossesStayUntilDismissed() throws {
+        let row = try #require(rows { $0.databaseLosses = .init(items: 2, failures: 1) }.first)
+        #expect(row.section == .needsAttention)
+        #expect(row.detail.hasPrefix("The repair lost 2 file records"))
+        #expect(row.detail.hasSuffix("1 problem, question or canceled upload or deletion. No file on this Mac was deleted."))
+        #expect(row.buttons.map(\.action) == [.dismissLosses])
+    }
+
+    @Test func withoutItsDatabaseAnAccountDoesNotBlameTheServer() {
+        let list = rows {
+            $0.databaseProblem = DatabaseProblem(kind: .missing)
+            $0.problems = [SyncProblem(path: "a", name: "a", reason: "unreachable", waitsForServer: true, itemIdentifier: "1")]
+        }
+        #expect(list.count == 1)
+    }
+
+    @Test func aDatabaseAnswerIsSaidInPlainWords() {
+        #expect(ActionMessage.text(for: nil, choice: .repair) == ActionMessage.text(for: AnswerResult.changed))
+        #expect(ActionMessage.text(for: .init(), choice: .rebuild) == nil)
+        #expect(ActionMessage.text(for: .init(), choice: .notNow) != nil)
+        #expect(ActionMessage.progress(for: .repair) == "Repairing…")
+        #expect(ActionMessage.progress(for: .notNow) == nil)
+    }
+
+    @Test func answersAndErrorsAreSaidInPlainWords() {
+        #expect(ActionMessage.text(for: AnswerResult.accepted) == nil)
+        #expect(ActionMessage.text(for: AnswerResult.waiting)?.hasPrefix("macOS has not taken this up yet.") == true)
+        #expect(ActionMessage.text(for: AnswerResult.changed) != nil)
+        #expect(ActionMessage.text(for: CancelResult.cancelled, deletion: false) == nil)
+        #expect(ActionMessage.text(for: CancelResult.unconfirmed, deletion: true) != ActionMessage.text(for: .unconfirmed, deletion: false))
+        #expect(ActionMessage.text(for: CocoaError(.fileWriteUnknown)).contains("Try again in a moment."))
+        struct Unexplained: Error {}
+        #expect(ActionMessage.text(for: Unexplained()) == "This did not work. Try again in a moment.")
+    }
+}

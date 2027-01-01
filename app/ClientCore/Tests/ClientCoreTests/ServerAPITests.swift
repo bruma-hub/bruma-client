@@ -1,0 +1,229 @@
+// SPDX-FileCopyrightText: 2026 Bruma project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+@testable import ClientCore
+import Foundation
+import Synchronization
+import Testing
+
+struct ServerAPITests {
+    func api(_ http: any HTTPClient, password: String = "secret") -> ServerAPI {
+        ServerAPI(server: URL(string: "https://cloud.example.com/nextcloud")!, loginName: "ana", password: password, http: http)
+    }
+
+    static let user = #"{"ocs":{"meta":{"statuscode":200},"data":{"id":"ana","display-name":"Ana María"}}}"#
+
+    static let properties = """
+        <?xml version="1.0"?>
+        <d:multistatus xmlns:d="DAV:"><d:response><d:href>/x/</d:href><d:propstat>
+        <d:prop><d:getetag>&quot;6571ab&quot;</d:getetag></d:prop>
+        <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>
+        """
+
+    @Test func readsTheCurrentUser() async throws {
+        let http = StubHTTPClient([.status(200, Self.user)])
+
+        #expect(try await api(http).currentUser() == ServerUser(id: "ana", displayName: "Ana María"))
+        let request = try #require(await http.requests.first)
+        #expect(request.httpMethod == "GET")
+        #expect(request.url?.absoluteString == "https://cloud.example.com/nextcloud/ocs/v2.php/cloud/user?format=json")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Basic " + Data("ana:secret".utf8).base64EncodedString())
+        #expect(request.value(forHTTPHeaderField: "OCS-APIRequest") == "true")
+    }
+
+    @Test func encodesANonASCIIPasswordAsUTF8() async throws {
+        let http = StubHTTPClient([.status(200, Self.user)])
+        _ = try await api(http, password: "contraseña€").currentUser()
+
+        let header = await http.requests[0].value(forHTTPHeaderField: "Authorization")
+        #expect(header == "Basic YW5hOmNvbnRyYXNlw7Fh4oKs")
+    }
+
+    @Test func readsTheRootETag() async throws {
+        let http = StubHTTPClient([.status(207, Self.properties)])
+
+        #expect(try await api(http).rootETag(userID: "ana") == "6571ab")
+        let request = try #require(await http.requests.first)
+        #expect(request.httpMethod == "PROPFIND")
+        #expect(request.value(forHTTPHeaderField: "Depth") == "0")
+        #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+        #expect(request.url?.absoluteString == "https://cloud.example.com/nextcloud/remote.php/dav/files/ana/")
+    }
+
+    @Test(arguments: [("ana maria", "ana%20maria"), ("a@b/c", "a%40b%2Fc")])
+    func encodesTheUserIDAsOnePathSegment(userID: String, segment: String) async throws {
+        let http = StubHTTPClient([.status(207, Self.properties)])
+        _ = try await api(http).rootETag(userID: userID)
+
+        let url = await http.requests[0].url?.absoluteString
+        #expect(url == "https://cloud.example.com/nextcloud/remote.php/dav/files/\(segment)/")
+    }
+
+    @Test func revokesTheAppPassword() async throws {
+        let http = StubHTTPClient([.status(200)])
+        try await api(http).revokePassword()
+
+        let request = try #require(await http.requests.first)
+        #expect(request.httpMethod == "DELETE")
+        #expect(request.url?.absoluteString == "https://cloud.example.com/nextcloud/ocs/v2.php/core/apppassword")
+        #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+        #expect(request.value(forHTTPHeaderField: "OCS-APIRequest") == "true")
+    }
+
+    @Test(arguments: [
+        (401, ServerError.unauthorized),
+        (502, .unavailable),
+        (503, .unavailable),
+        (504, .unavailable),
+        (404, .unexpectedResponse(404)),
+        (500, .unexpectedResponse(500)),
+    ])
+    func mapsFailureStatuses(status: Int, error: ServerError) async {
+        let api = api(StubHTTPClient([.status(status)]))
+
+        await #expect(throws: error) { try await api.currentUser() }
+        await #expect(throws: error) { try await api.rootETag(userID: "ana") }
+        await #expect(throws: error) { try await api.revokePassword() }
+    }
+
+    @Test(arguments: [
+        ("<html><body>Sign in to the network</body></html>", ServerError.unavailable),
+        (#"<d:error xmlns:d="DAV:"/>"#, .unauthorized),
+        ("<?xml version=\"1.0\"?><ocs><meta><statuscode>997</statuscode></meta></ocs>", .unauthorized),
+        (#"{"message":"Current user is not logged in"}"#, .unauthorized),
+    ])
+    func refusesThePasswordOnlyWhereTheServerCanHaveAnswered(body: String, error: ServerError) async {
+        let api = api(StubHTTPClient([.status(401, body)]))
+
+        await #expect(throws: error) { try await api.currentUser() }
+    }
+
+    @Test func refusesAnUnreadableAnswer() async {
+        let api = api(StubHTTPClient([.status(200, "<html>")]))
+
+        await #expect(throws: ServerError.unexpectedResponse(200)) { try await api.currentUser() }
+        await #expect(throws: ServerError.unexpectedResponse(200)) { try await api.rootETag(userID: "ana") }
+    }
+
+    @Test func reportsAServerThatDoesNotAnswer() async {
+        let request = URLRequest(url: URL(string: "http://127.0.0.1:1/")!)
+
+        await #expect(throws: ServerError.unreachable) {
+            try await URLSessionHTTPClient(userAgent: "Test").send(request)
+        }
+    }
+
+    @Test func refusesARedirectToPlainHTTP() async {
+        let url = URL(string: "https://downgrade.example/")!
+        let target = URL(string: "http://downgrade.example/target")!
+        RedirectingProtocol.route(url, to: target)
+
+        await #expect(throws: ServerError.insecureRedirect) {
+            try await redirectingClient().send(URLRequest(url: url))
+        }
+        #expect(RedirectingProtocol.requests(to: target).isEmpty)
+    }
+
+    @Test(arguments: [
+        ("https://same.example/a", "https://same.example/b"),
+        ("https://port.example/a", "https://port.example:443/b"),
+    ])
+    func keepsAuthorizationOnTheSameOrigin(from: String, to: String) async throws {
+        let target = URL(string: to)!
+        RedirectingProtocol.route(URL(string: from)!, to: target)
+
+        let (_, response) = try await redirectingClient().send(authorized(from))
+
+        #expect(response.statusCode == 200)
+        #expect(RedirectingProtocol.requests(to: target).map { $0.value(forHTTPHeaderField: "Authorization") } == ["Basic x"])
+    }
+
+    @Test(arguments: [
+        ("https://host.example/", "https://elsewhere.example/", ServerError.unexpectedResponse(302)),
+        ("https://other-port.example/", "https://other-port.example:8443/", .unexpectedResponse(302)),
+        ("http://localhost/upgrade", "https://localhost/upgrade", .unexpectedResponse(302)),
+        ("https://plain.example/", "http://plain.example/target", .insecureRedirect),
+    ])
+    func neverSendsAuthorizationToAnotherOrigin(from: String, to: String, error: ServerError) async {
+        let target = URL(string: to)!
+        RedirectingProtocol.route(URL(string: from)!, to: target)
+
+        await #expect(throws: error) {
+            try await redirectingClient().successfulResponse(to: authorized(from))
+        }
+        #expect(RedirectingProtocol.requests(to: target).isEmpty)
+    }
+
+    @Test func followsAnAnonymousRedirectToAnotherOrigin() async throws {
+        let target = URL(string: "https://anonymous-target.example/")!
+        let url = URL(string: "https://anonymous.example/")!
+        RedirectingProtocol.route(url, to: target)
+
+        let (_, response) = try await redirectingClient().send(URLRequest(url: url))
+
+        #expect(response.statusCode == 200)
+        #expect(RedirectingProtocol.requests(to: target).count == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func reportsACancelledRequest() async {
+        let url = URL(string: "https://silent.example/")!
+        let sending = Task { try await redirectingClient().send(URLRequest(url: url)) }
+        while RedirectingProtocol.requests(to: url).isEmpty { await Task.yield() }
+        sending.cancel()
+
+        await #expect(throws: ServerError.cancelled) { try await sending.value }
+    }
+
+    @Test func tellsCancellationFromAnUnreachableServer() {
+        #expect(ServerError(transport: CancellationError()) == .cancelled)
+        #expect(ServerError(transport: URLError(.cancelled)) == .cancelled)
+        #expect(ServerError(transport: URLError(.timedOut)) == .unreachable)
+    }
+
+    private func redirectingClient() -> URLSessionHTTPClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RedirectingProtocol.self]
+        return URLSessionHTTPClient(userAgent: "Test", configuration: configuration)
+    }
+
+    private func authorized(_ url: String) -> URLRequest {
+        var request = URLRequest(url: URL(string: url)!)
+        request.setValue("Basic x", forHTTPHeaderField: "Authorization")
+        return request
+    }
+}
+
+// Redirects the routed URLs, never answers the host "silent.example" and accepts everything else.
+private final class RedirectingProtocol: URLProtocol {
+    private static let state = Mutex((routes: [URL: URL](), requests: [URLRequest]()))
+
+    static func route(_ url: URL, to target: URL) {
+        state.withLock { $0.routes[url] = target }
+    }
+
+    static func requests(to url: URL) -> [URLRequest] {
+        state.withLock { $0.requests.filter { $0.url == url } }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let target = Self.state.withLock { state in
+            state.requests.append(request)
+            return state.routes[url]
+        }
+        guard url.host() != "silent.example" else { return }
+        let response = HTTPURLResponse(
+            url: url, statusCode: target == nil ? 200 : 302, httpVersion: nil,
+            headerFields: target.map { ["Location": $0.absoluteString] })!
+        if let target {
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+        }
+        // Reached by the task only when the redirect is refused.
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}

@@ -1,0 +1,151 @@
+name: Test
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run every job, also those whose input already passed
+        type: boolean
+        default: false
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  XCODE: "26.5"
+  DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+  # Results of the compiler, found again by the content of what it compiles. The index and coverage are of no use to a test run.
+  BUILD_SETTINGS: >-
+    COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=2G COMPILER_INDEX_STORE_ENABLE=NO
+    -enableCodeCoverage NO -showBuildTimingSummary
+jobs:
+  # A job is skipped only if an earlier run passed it completely with the same input. That run records it as its last step.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      engine_key: ${{ steps.keys.outputs.engine_key }}
+      app_key: ${{ steps.keys.outputs.app_key }}
+      engine_passed: ${{ steps.engine.outputs.cache-hit }}
+      app_passed: ${{ steps.app.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - id: keys
+        run: sh plan.sh >> "$GITHUB_OUTPUT"
+      - id: engine
+        if: ${{ !inputs.force }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with: { path: passed-engine, key: "${{ steps.keys.outputs.engine_key }}", enableCrossOsArchive: true }
+      - id: app
+        if: ${{ !inputs.force }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with: { path: passed-app, key: "${{ steps.keys.outputs.app_key }}", enableCrossOsArchive: true }
+      - name: Say what is skipped
+        run: |
+          for job in engine app; do
+            if [ -f "passed-$job" ]; then line="SKIPPED $job: the same input passed in $(cat "passed-$job")"; else line="Running $job."; fi
+            echo "::notice::$line"
+            echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          done
+  engine:
+    needs: plan
+    if: needs.plan.outputs.engine_passed != 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: build/SourcePackages
+          key: packages-${{ hashFiles('Packages/NextcloudFileProviderKit/Package.resolved') }}
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: build/compiled
+          key: compiled-engine-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: compiled-engine-${{ env.XCODE }}-
+      - name: Fetch dependencies
+        working-directory: Packages/NextcloudFileProviderKit
+        run: |
+          xcodebuild -resolvePackageDependencies -scheme NextcloudFileProviderKit-Package \
+            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/build/SourcePackages" -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile -quiet
+      - name: Build
+        id: build
+        working-directory: Packages/NextcloudFileProviderKit
+        run: |
+          xcodebuild build-for-testing -scheme NextcloudFileProviderKit-Package -destination 'platform=macOS' $BUILD_SETTINGS \
+            COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/build/compiled" -derivedDataPath "$GITHUB_WORKSPACE/build/engine" \
+            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/build/SourcePackages" -skipPackagePluginValidation > "$RUNNER_TEMP/build.log" 2>&1 || status=$?
+          grep -E 'error:|CompilationCache|cache hit|\*\* ' "$RUNNER_TEMP/build.log" | cut -c1-300 | tail -40 || true
+          exit "${status:-0}"
+      # Before the tests, so that a failed one does not cost the next run the compiling.
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with: { path: build/compiled, key: "compiled-engine-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}" }
+      - name: Test
+        run: bash test-engine.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with: { name: engine-tests, path: "${{ runner.temp }}/tests/*.txt", retention-days: 5 }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with: { name: engine-logs, path: "${{ runner.temp }}/build.log\n${{ runner.temp }}/tests/*.log", retention-days: 5 }
+      - name: Record that this input passed
+        run: echo "run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID, $(xcodebuild -version | tr '\n' ' '), image $ImageVersion" > passed-engine
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with: { path: passed-engine, key: "${{ needs.plan.outputs.engine_key }}", enableCrossOsArchive: true }
+  app:
+    needs: plan
+    if: needs.plan.outputs.app_passed != 'true'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: build/SourcePackages
+          key: packages-${{ hashFiles('Packages/NextcloudFileProviderKit/Package.resolved') }}
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: build/compiled
+          key: compiled-app-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: compiled-app-${{ env.XCODE }}-
+      # A release named by version and checksum, so that no other program generates the project.
+      - name: Fetch XcodeGen
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: ClientCore tests
+        working-directory: app/ClientCore
+        run: swift test
+      - name: Build the app and its tests, unsigned
+        id: build
+        working-directory: app
+        run: |
+          xcodegen generate --quiet
+          resolved=Client.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+          mkdir -p "$resolved" && cp ../Packages/NextcloudFileProviderKit/Package.resolved "$resolved/"
+          xcodebuild build-for-testing -project Client.xcodeproj -scheme App -destination 'platform=macOS' -derivedDataPath build $BUILD_SETTINGS \
+            COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/build/compiled" -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/build/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile -only-testing:AppTests CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/app-build.log" 2>&1 || status=$?
+          grep -E 'error:|CompilationCache|cache hit|\*\* ' "$RUNNER_TEMP/app-build.log" | cut -c1-300 | tail -40 || true
+          exit "${status:-0}"
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with: { path: build/compiled, key: "compiled-app-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}" }
+      - name: Run the app's tests
+        working-directory: app
+        run: |
+          xcodebuild test-without-building -xctestrun "$(ls build/Build/Products/*.xctestrun)" -destination 'platform=macOS' \
+            -only-testing:AppTests > "$RUNNER_TEMP/app.log" 2>&1 || status=$?
+          grep -E '✘|error:|Test run with|Executed [0-9]+ tests|\*\* ' "$RUNNER_TEMP/app.log" | cut -c1-500 | tail -60
+          # The totals and the slowest tests, which the lines above can cut off.
+          sh "$GITHUB_WORKSPACE/summarize-tests.sh" "$RUNNER_TEMP/app.log"
+          grep -qE 'Test run with [1-9][0-9]* tests' "$RUNNER_TEMP/app.log" || { echo 'No test ran.'; exit 1; }
+          exit "${status:-0}"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with: { name: app-log, path: "${{ runner.temp }}/app*.log", retention-days: 5 }
+      - name: Record that this input passed
+        run: echo "run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID, $(xcodebuild -version | tr '\n' ' '), image $ImageVersion" > passed-app
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with: { path: passed-app, key: "${{ needs.plan.outputs.app_key }}", enableCrossOsArchive: true }

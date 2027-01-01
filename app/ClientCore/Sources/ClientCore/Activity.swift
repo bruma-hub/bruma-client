@@ -1,0 +1,351 @@
+// SPDX-FileCopyrightText: 2026 Bruma project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+/// What one account has to show in Sync Activity.
+public struct AccountActivity: Sendable {
+    public let id: UUID
+    public let name: String
+    public var problems: [SyncProblem] = []
+    public var excluded: [SyncProblem] = []
+    public var questions: [Question] = []
+    public var queue: [QueueItem] = []
+    /// What the cut lists of the engine leave out.
+    public var unlistedProblems = 0
+    public var unlistedQuestions = 0
+    public var unlistedWaiting = 0
+    public var onlyHere: [OnlyHere] = []
+    public var isServerAvailable = true
+    /// See `AccountStatus.isWaitingForServer`.
+    public var isWaitingForServer = false
+    public var isPasswordUnsaved = false
+    public var databaseProblem: DatabaseProblem?
+    public var databaseLosses: DatabaseProblem.Losses?
+    /// macOS has not read the folder again.
+    public var isAwaitingImport = false
+    public var hasAskedMacOS = false
+
+    public init(id: UUID, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public enum ActivityAction: Hashable, Sendable {
+    case answer(Question.Choice, revision: Int)
+    case saveACopy, showInFinder, upload, cancel
+    case showFolder(URL)
+    case dismissPreserved(UUID)
+    case answerDatabase(DatabaseProblem.Choice)
+    case dismissLosses
+    case askMacOSAgain
+    case showNextQuestions
+    case signIn
+    case reportProblem
+}
+
+public struct ActivityButton: Hashable, Sendable {
+    public let title: String
+    public let action: ActivityAction
+    public var isEnabled = true
+    /// To be asked before the action; nil if it can be done at once.
+    public var confirmation: Confirmation?
+
+    public struct Confirmation: Hashable, Sendable {
+        public let title, message: String
+    }
+}
+
+/// One row of Sync Activity.
+public struct ActivityRow: Identifiable, Hashable, Sendable {
+    public enum Section: CaseIterable, Sendable {
+        case needsAttention, inProgress, waiting, onlyOnThisMac, staysOnThisMac
+
+        public var title: String {
+            switch self {
+                case .needsAttention: "Needs Attention"
+                case .inProgress: "In Progress"
+                case .waiting: "Waiting"
+                case .onlyOnThisMac: "Only on This Mac"
+                case .staysOnThisMac: "Not Synced on Purpose"
+            }
+        }
+    }
+
+    public let id: String
+    public let section: Section
+    /// Nil if it belongs to no account that still exists.
+    public var account: UUID?
+    public let name: String
+    /// Relative to the account's folder; nil if there is nothing to show in Finder.
+    public var path: String?
+    public var itemIdentifier: String?
+    public var detail: String
+    public var note: String?
+    public var buttons: [ActivityButton] = []
+    /// Nil if it cannot be canceled.
+    public var cancel: ActivityAction?
+    public var isQuota = false
+
+    /// In the order of the sections.
+    ///
+    /// - Parameter appProblems: What concerns the list of accounts or of preserved files.
+    public static func rows(
+        of accounts: [AccountActivity], preserved: [PreservedFiles] = [], appProblems: [String] = []
+    ) -> [ActivityRow] {
+        var rows = appProblems.enumerated().map { index, problem in
+            ActivityRow(id: "app-\(index)", section: .needsAttention, name: "Accounts", detail: problem)
+        }
+        for account in accounts {
+            var own = ownRows(of: account)
+            if accounts.count > 1 {
+                for index in own.indices where own[index].name != account.name { own[index].detail += " — \(account.name)" }
+            }
+            rows += own
+        }
+        // After the accounts: these rows ask for nothing, and many of them push a question out of sight.
+        rows += preserved.map { files in
+            // Equal names of different servers cannot be told apart by their names.
+            let isShared = preserved.contains { $0.accountName == files.accountName && $0.server != files.server }
+            let name = isShared ? files.server.map { "“\(files.accountName)” — \($0)" } : nil
+            return row(for: files, account: name ?? "“\(files.accountName)”")
+        }
+        return Section.allCases.flatMap { section in rows.filter { $0.section == section } }
+    }
+
+    private static func ownRows(of account: AccountActivity) -> [ActivityRow] {
+        let asked = Set(account.questions.filter(\.isHeld).map(\.id))
+        // Without its database the engine answers as if the server could not be reached.
+        let problems = account.problems.without(account.questions)
+            .filter { account.databaseProblem == nil || !$0.waitsForServer }
+        // A problem of a queued item is said in the queue, except where only the user may be able to end it.
+        let queued = Set(account.queue.map(\.id))
+        let shown = problems.filter { problem in
+            problem.isQuota || problem.isRefusedLogin || problem.waitsForUser || problem.itemIdentifier.map(queued.contains) != true
+        }
+        let full = Set(shown.compactMap(\.itemIdentifier))
+        let cancellable = Set(account.queue.filter(\.canCancel).map(\.id))
+        let problemsByItem = Dictionary(problems.compactMap { problem in problem.itemIdentifier.map { ($0, problem) } }) { first, _ in first }
+
+        var rows: [ActivityRow] = []
+        if let problem = account.databaseProblem { rows.append(row(for: problem, in: account)) }
+        if let losses = account.databaseLosses {
+            let lost = losses.phrases.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+            var row = ActivityRow(
+                id: "losses-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
+                detail: "The repair lost \(lost). No file on this Mac was deleted."
+            )
+            row.buttons = [ActivityButton(title: "Dismiss", action: .dismissLosses)]
+            rows.append(row)
+        }
+        if account.isPasswordUnsaved {
+            rows.append(ActivityRow(
+                id: "password-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
+                detail: "The password could not be saved for the next start. The app keeps trying."
+            ))
+        }
+        rows += account.questions.map { row(for: $0, in: account) }
+        if account.unlistedQuestions > 0 {
+            let more = account.unlistedQuestions == 1 ? "question is" : "questions are"
+            var row = ActivityRow(
+                id: "more-questions-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
+                detail: "\(account.unlistedQuestions) more \(more) not listed here."
+            )
+            row.buttons = [ActivityButton(title: "Show Next", action: .showNextQuestions)]
+            rows.append(row)
+        }
+        rows += shown.map { problem in
+            // As the overall state, which does not count it then.
+            let waits = account.isWaitingForServer && problem.waitsForServer && !problem.isQuota
+            var row = item(
+                "problem", account, section: waits ? .waiting : .needsAttention, name: problem.name,
+                path: problem.isReading ? nil : problem.path, identifier: problem.itemIdentifier, detail: problem.reason,
+                // Several folders that cannot be read have the same name.
+                key: problem.id
+            )
+            row.isQuota = problem.isQuota
+            if problem.isRefusedLogin { row.buttons.insert(ActivityButton(title: "Sign In Again…", action: .signIn), at: 0) }
+            if problem.itemIdentifier.map(cancellable.contains) == true { row.cancel = .cancel }
+            return row
+        }
+        if account.unlistedProblems > 0 {
+            let more = account.unlistedProblems == 1 ? "item that is not synced is" : "items that are not synced are"
+            rows.append(ActivityRow(
+                id: "more-problems-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
+                detail: "\(account.unlistedProblems) more \(more) not listed here."
+            ))
+        }
+        var queueRows = Set<String>()
+        rows += account.queue.filter { !asked.contains($0.id) && !full.contains($0.id) }.compactMap { queueItem -> ActivityRow? in
+            let isDeletion = if case .deletion = queueItem.kind { true } else { false }
+            let problem = problemsByItem[queueItem.id]
+            var row = item(
+                "queue-\(queueItem.kind)", account,
+                section: queueItem.state == .inProgress ? .inProgress : .waiting, name: queueItem.name,
+                path: isDeletion ? nil : queueItem.path, identifier: queueItem.id,
+                // That it waits for the server is what the row's own text says best.
+                detail: problem.flatMap { $0.waitsForServer ? nil : $0.reason } ?? detail(of: queueItem)
+            )
+            if queueItem.canCancel { row.cancel = .cancel }
+            // A call that runs and one that waits can be listed for the same thing; the running one comes first.
+            return queueRows.insert(row.id).inserted ? row : nil
+        }
+        if account.unlistedWaiting > 0 {
+            let more = account.unlistedWaiting == 1 ? "item is" : "items are"
+            rows.append(ActivityRow(
+                id: "more-waiting-\(account.id)", section: .waiting, account: account.id, name: account.name,
+                detail: "\(account.unlistedWaiting) more \(more) waiting than this section lists."
+            ))
+        }
+        if account.isAwaitingImport, account.databaseProblem == nil {
+            var row = ActivityRow(
+                id: "import-\(account.id)", section: .waiting, account: account.id, name: account.name, detail: "macOS has not read this folder again."
+            )
+            if account.hasAskedMacOS { row.note = "macOS was asked." }
+            row.buttons = [ActivityButton(title: "Ask macOS Again", action: .askMacOSAgain)]
+            rows.append(row)
+        }
+        rows += account.onlyHere.map { file in
+            var row = item(
+                "here", account, section: .onlyOnThisMac, name: file.name, path: file.path, identifier: file.id,
+                detail: "Only on this Mac"
+            )
+            row.buttons.insert(ActivityButton(title: "Upload", action: .upload), at: 0)
+            return row
+        }
+        rows += account.excluded.map {
+            item("excluded", account, section: .staysOnThisMac, name: $0.name, path: $0.path, identifier: nil, detail: $0.reason)
+        }
+        return rows
+    }
+
+    private static func item(
+        _ kind: String, _ account: AccountActivity, section: Section, name: String, path: String?, identifier: String?,
+        detail: String, key: String? = nil
+    ) -> ActivityRow {
+        var row = ActivityRow(
+            id: "\(kind)-\(account.id)-\(key ?? identifier ?? path ?? name)", section: section, account: account.id, name: name,
+            path: path, itemIdentifier: identifier, detail: detail
+        )
+        if path != nil { row.buttons = [ActivityButton(title: "Show in Finder", action: .showInFinder)] }
+        return row
+    }
+
+    private static func row(for question: Question, in account: AccountActivity) -> ActivityRow {
+        // An item can have a held change besides a question about its versions. Not the revision: a message has to
+        // stay with its row when the question is asked anew.
+        let kind = question.isHeld ? "held" : "versions"
+        var row = ActivityRow(
+            id: "question-\(account.id)-\(question.id)-\(kind)-\(question.copy?.id ?? "")", section: .needsAttention,
+            account: account.id, name: question.name, path: question.path, itemIdentifier: question.id,
+            detail: question.text
+        )
+        row.buttons = question.choices.map { choice in
+            let action: ActivityAction = switch choice {
+                case .saveACopy: .saveACopy
+                case .showInFinder: .showInFinder
+                default: .answer(choice, revision: question.revision)
+            }
+            var button = ActivityButton(title: title(of: choice), action: action)
+            if choice == .keepMine, !account.isServerAvailable {
+                button.isEnabled = false
+                row.note = "Keep Mine needs the server."
+            }
+            return button
+        }
+        let trashing = question.choices.filter { $0 == .discard || $0 == .keepServers }
+        let notes = [row.note].compactMap(\.self) + trashing.map { "\(title(of: $0)) moves your version to the Trash." }
+        if !notes.isEmpty { row.note = notes.joined(separator: " ") }
+        if !question.choices.contains(.showInFinder) {
+            row.buttons.append(ActivityButton(title: "Show in Finder", action: .showInFinder))
+        }
+        return row
+    }
+
+    private static func row(for problem: DatabaseProblem, in account: AccountActivity) -> ActivityRow {
+        var row = ActivityRow(
+            id: "database-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
+            detail: problem.text(account: account.name), note: problem.summary
+        )
+        row.buttons = problem.choices.map { choice in
+            var button = ActivityButton(title: title(of: choice), action: .answerDatabase(choice))
+            let loses = switch (choice, problem.kind) {
+                case let (.repair, .damaged(losses)): !losses.isEmpty
+                case (.rebuild, _): true
+                default: false
+            }
+            if loses {
+                button.confirmation = .init(
+                    title: "\(button.title) the sync information for “\(account.name)”?", message: problem.consequence
+                )
+            }
+            return button
+        }
+        return row
+    }
+
+    private static func title(of choice: DatabaseProblem.Choice) -> String {
+        switch choice {
+            case .repair: "Repair"
+            case .rebuild: "Rebuild"
+            case .tryAgain: "Try Again"
+            case .notNow: "Not Now"
+        }
+    }
+
+    private static func row(for files: PreservedFiles, account: String) -> ActivityRow {
+        if let message = files.message {
+            return ActivityRow(
+                id: "preserved-\(files.id)", section: .needsAttention, name: "Removing \(account)",
+                detail: message, buttons: [ActivityButton(title: "Dismiss", action: .dismissPreserved(files.id))]
+            )
+        }
+        let subject = files.holdsNoFiles ? "Links and empty folders are" : "They are"
+        let location = files.location.map { "\(subject) in “\($0.path(percentEncoded: false))”." }
+        var row = ActivityRow(
+            id: "preserved-\(files.id)", section: .needsAttention,
+            name: "\(files.holdsNoFiles ? "Links and folders" : "Files") kept from \(account)",
+            detail: [location, files.problem].compactMap(\.self).joined(separator: " ")
+        )
+        if let folder = files.location {
+            row.note = PreservedFiles.hiddenFilesNote
+            row.buttons.append(ActivityButton(title: "Show in Finder", action: .showFolder(folder)))
+        }
+        row.buttons.append(ActivityButton(title: "Dismiss", action: .dismissPreserved(files.id)))
+        return row
+    }
+
+    public static func title(of choice: Question.Choice) -> String {
+        switch choice {
+            case .tryAgain: "Try Again"
+            case .saveACopy: "Save a Copy…"
+            case .showInFinder: "Show in Finder"
+            case .cancel: "Cancel"
+            case .keepBoth: "Keep Both"
+            case .keepMine: "Keep Mine"
+            case .keepServers: "Keep the Server’s"
+            case .keep: "Keep"
+            case .deleteAnyway: "Delete Anyway"
+            case .uploadAgain: "Upload Again"
+            case .discard: "Discard"
+        }
+    }
+
+    private static func detail(of item: QueueItem) -> String {
+        if item.state == .inProgress {
+            return switch item.kind {
+                case .download: "Downloading"
+                case .upload: "Uploading"
+                case .deletion: "Deleting"
+                case .change: "Saving changes"
+            }
+        }
+        return switch item.kind {
+            case .download: "Will download when the server is available."
+            case .upload: "Will upload when the server is available."
+            case .deletion: "Will be deleted when the server is available."
+            case .change: "Will be changed when the server is available."
+        }
+    }
+}

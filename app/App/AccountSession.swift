@@ -1,0 +1,838 @@
+// SPDX-FileCopyrightText: 2026 Bruma project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import AppKit
+import ClientCore
+import FileProvider
+import NextcloudFileProviderXPC
+import OSLog
+
+protocol AccountServer: Sendable {
+    func currentUser() async throws(ServerError) -> ServerUser
+    func rootETag(userID: String) async throws(ServerError) -> String
+    func revokePassword() async throws(ServerError)
+}
+
+extension ServerAPI: AccountServer {}
+
+/// What accounts use outside themselves; replaced in tests.
+struct AccountServices {
+    let store: AccountStore
+    let preservedFiles: PreservedFilesStore
+    /// Removed accounts whose app password the server may still accept.
+    let accountsToRevoke: AccountStore
+    let passwords: any PasswordStore
+    let folders: any FolderService
+    let ignoredPatterns: () throws -> [String]
+    let server: (_ address: URL, _ loginName: String, _ password: String) -> any AccountServer
+    let engine: @MainActor (_ domain: NSFileProviderDomain, _ events: any EngineEvents) -> any EngineLink
+    var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    var sleepBetweenServerChecks: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+
+    // Off the main actor: the Keychain can wait for the user to unlock it.
+    @concurrent static func offMainActor<Value: Sendable>(
+        _ work: @Sendable () throws -> Value
+    ) async throws -> Value {
+        try work()
+    }
+}
+
+/// One account at work: keeps the engine that serves its folder connected and signed in, follows changes on the
+/// server and knows how far the folder is synced.
+@MainActor @Observable final class AccountSession: Identifiable {
+    nonisolated let id: Account.ID
+    private(set) var account: Account
+    private(set) var isFolderEnabled = false
+    private(set) var isFolderMissing = false
+    /// The engine confirmed that it has the account.
+    private(set) var isConnected = false
+    /// The server refused the password, or there is none.
+    private(set) var isSignInRequired = false
+    /// The account works, but the engine could not save its password and would lose it on a restart.
+    private(set) var isPasswordUnsaved = false
+    /// Set while the engine cannot use its database. The account does not sync until it is answered.
+    private(set) var databaseProblem: DatabaseProblem?
+    /// Said until macOS has read the folder.
+    private(set) var hasAskedMacOS = false
+    /// Why the last request did not reach macOS, for the panel.
+    private(set) var askMacOSFailure: String?
+    @ObservationIgnored private var formerPasswordReleases: [@MainActor () async -> Void] = []
+    /// What repairs could not keep, until `dismissDatabaseLosses` says that it was shown.
+    private(set) var databaseLosses: DatabaseProblem.Losses?
+    /// A renewed connection would drop the answer the engine still works on.
+    private var isAnsweringDatabase = false
+    private var endedDatabaseAnswers = 0
+    /// Uploads and downloads together; nil when there are none.
+    private(set) var transfers: TransferProgress?
+    /// Packages and ignored files, which stay on this Mac on purpose. They do not count as problems.
+    var excludedItems: [SyncProblem] { excludedByPath.values.map(\.item).sorted { $0.path < $1.path } }
+
+    private struct ExcludedItem {
+        let item: SyncProblem
+        /// The value of `serverChecks` then.
+        let reportedAtCheck: Int
+    }
+
+    private var excludedByPath: [String: ExcludedItem] = [:]
+    private var hasReadFolder = false
+    private var problems = ProblemList()
+    private var engineStatus = EngineStatus()
+    private var uncountedItems: Set<String> = []
+    /// The items the engine was asked about and answered for.
+    private var checkedItems: Set<String> = []
+    private var lastItemCheck = 0
+    private var serverError: ServerError?
+    /// The server answered a check since the session started.
+    private var hasServerAnswered = false
+    /// macOS knows about the last change that was noticed on the server.
+    private var areChangesSignalled = false
+    /// Nil while macOS has not listed the waiting items.
+    private var isPendingListComplete: Bool?
+
+    private static let checkInterval = Duration.seconds(15)
+    private static let slowInterval = Duration.seconds(60)
+    private static let failuresBeforeSlowing = 3
+    private static let checksBetweenSaves = 4
+
+    @ObservationIgnored private let services: AccountServices
+    @ObservationIgnored private weak let events: (any EngineEvents)?
+    @ObservationIgnored private var folder: AccountFolder?
+    @ObservationIgnored private var engine: (any EngineLink)?
+    @ObservationIgnored private var isInterrupted = false
+    @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var pause: Task<Void, Never>?
+    // Kept until the next pause, so that a change that arrives between two pauses is not missed.
+    @ObservationIgnored private var isWoken = false
+    @ObservationIgnored private var monitor: ChangeMonitor?
+    @ObservationIgnored private(set) var monitoring: Task<Void, Never>?
+    // Changes whenever monitoring starts or stops, so that late answers are recognized.
+    @ObservationIgnored private var monitoringRun = 0
+    @ObservationIgnored private var pendingReads: AsyncStream<Void>.Continuation?
+    @ObservationIgnored private var retryPace = RetryPace()
+    @ObservationIgnored private var mustRetryAll = false
+    @ObservationIgnored private var serverChecks = 0
+    @ObservationIgnored private var mustRequestExcludedItems = false
+    // Asked for once and not seen since, so that an item reported at a wrong path does not cause endless requests.
+    @ObservationIgnored private var missingPaths: Set<String> = []
+    @ObservationIgnored private var pathsReportedDuringCheck: Set<String> = []
+    @ObservationIgnored private(set) lazy var pendingActions = PendingActionsController(
+        folders: services.folders, folder: { [weak self] in self?.folder }, engine: { [weak self] in self?.engine }
+    )
+    // The engine restores a refused password by itself, so it must hear that the password is no longer valid.
+    @ObservationIgnored private var mustEngineForget = false
+    @ObservationIgnored private var forgetting: Task<Void, Never>?
+    @ObservationIgnored private let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "", category: "AccountSession"
+    )
+
+    init(account: Account, services: AccountServices, events: any EngineEvents) {
+        id = account.id
+        self.account = account
+        self.services = services
+        self.events = events
+    }
+
+    var isStarted: Bool { work != nil }
+
+    var folderState: FolderState { isFolderMissing ? .missing : status.isFolderEnabled ? .on : .off }
+
+    /// Of this account alone.
+    var state: SyncState {
+        .overall([status], needsAttention: isPasswordUnsaved || databaseLosses != nil)
+    }
+
+    /// Whether lists of accounts mark it.
+    var needsAttention: Bool {
+        StatusText.tint(SyncState.of(status)) == .yellow || isPasswordUnsaved || databaseLosses != nil
+    }
+
+    var status: AccountStatus {
+        let problems = allProblems
+        // Until the engine answered for what only macOS lists, the total can be too low.
+        let isTotalUnknown = engineStatus.report.map {
+            $0.isCut && ($0.isTotalUnknown || !checkedItems.isSuperset(of: $0.unsentItems(of: problems)))
+        } ?? false
+        return AccountStatus(
+            // Until macOS has said it, the folder is not known to be off.
+            isFolderEnabled: isFolderEnabled || !hasReadFolder,
+            needsSignIn: isSignInRequired, serverError: serverError, engine: confirmedActivity,
+            problems: problems, unlistedProblems: engineStatus.report?.unlistedProblems(beyond: problems, uncounted: uncountedItems) ?? 0,
+            isTotalUnknown: isTotalUnknown,
+            askedItems: Set((engineStatus.report?.questions ?? []).filter { !$0.isHeld }.map(\.id)),
+            waitingUploads: engineStatus.report?.waitingUploads ?? [], onlyHere: engineStatus.report?.onlyHere.count ?? 0,
+            databaseProblem: databaseProblem, isAwaitingImport: engineStatus.report?.isAwaitingImport ?? false, hasFolder: !isFolderMissing,
+            kept: engineStatus.report?.kept, hasUnreadChanges: engineStatus.report?.hasReadRemoteChanges == false
+        )
+    }
+
+    var unlistedQuestions: Int { engineStatus.report?.unlistedQuestions ?? 0 }
+    var unlistedWaiting: Int { engineStatus.report?.unlistedWaiting ?? 0 }
+
+    private var allProblems: [SyncProblem] {
+        problems.items(
+            and: engineStatus.report?.problems ?? [], canceled: Set((engineStatus.report?.onlyHere ?? []).map(\.id))
+        )
+    }
+
+    /// What the engine does, unless something it does not know of is missing.
+    private var confirmedActivity: EngineActivity {
+        let activity = engineStatus.activity(isPendingListComplete: isPendingListComplete)
+        if activity == .failed { return .failed }
+        return isConnected && hasServerAnswered && areChangesSignalled ? activity : .unknown
+    }
+
+    /// Returns without waiting for the engine, which can take minutes to answer.
+    func start() async {
+        stop()
+        isSignInRequired = false
+        work = Task { await keepConnected() }
+        await refreshFolder()
+    }
+
+    func stop() {
+        work?.cancel()
+        work = nil
+        connectionLost()
+        stopMonitoring()
+        stopForgetting()
+        pendingActions.stop()
+        engine?.invalidate()
+    }
+
+    /// - Parameter release: Run once the extension has the new password, as until then it sends the former one.
+    func signInAgain(as account: Account, releasingFormerPassword release: (@MainActor () async -> Void)? = nil) async {
+        self.account = account
+        if let release { formerPasswordReleases.append(release) }
+        await start()
+    }
+
+    func releaseFormerPasswords() {
+        let releases = formerPasswordReleases
+        formerPasswordReleases = []
+        for release in releases { Task { await release() } }
+    }
+
+    func refreshFolder() async {
+        do {
+            folder = try await services.folders.folders()[id]
+        } catch {
+            // Unknown is not turned off: keep the last known state.
+            logger.error("Could not read the folder: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            return
+        }
+        hasReadFolder = true
+        isFolderMissing = folder == nil
+        let isEnabled = folder?.isEnabled ?? false
+        if isEnabled != isFolderEnabled {
+            isFolderEnabled = isEnabled
+            wake()
+        }
+        if !isEnabled {
+            stopMonitoring()
+            pendingActions.stop()
+        } else if isStarted, monitoring == nil, let folder {
+            startMonitoring(folder)
+        }
+    }
+
+    /// Stops the session and makes the engine forget the account, connecting once more if necessary.
+    func deletePassword() async -> Bool {
+        work?.cancel()
+        work = nil
+        connectionLost()
+        stopMonitoring()
+        stopForgetting()
+        pendingActions.stop()
+        defer { engine?.invalidate() }
+
+        if await engine?.deletePassword() == true { return true }
+        guard let engine = currentEngine() else { return false }
+        do {
+            try await engine.connect()
+        } catch {
+            logger.error("No connection to delete the password: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            return false
+        }
+        return await engine.deletePassword()
+    }
+
+    /// The URL is security-scoped.
+    func location() async -> URL? {
+        guard let folder else { return nil }
+        return try? await services.folders.location(of: folder)
+    }
+
+    func showInFinder() async {
+        if let location = await location() {
+            let isAccessing = location.startAccessingSecurityScopedResource()
+            defer { if isAccessing { location.stopAccessingSecurityScopedResource() } }
+            if NSWorkspace.shared.open(location) { return }
+        }
+        // Finder is also where the user turns on a folder that has no location yet.
+        guard let finder = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return }
+        _ = try? await NSWorkspace.shared.openApplication(at: finder, configuration: .init())
+    }
+
+    func openInBrowser() {
+        NSWorkspace.shared.open(account.server)
+    }
+
+    // MARK: - Reports
+
+    /// What a problem report says about the account. It starts nothing, here or in the engine.
+    func reportAccount(logsDirectory: URL?) async -> ReportAccount {
+        var reported = ReportAccount(account: account)
+        reported.state = state
+        reported.isFolderEnabled = status.isFolderEnabled
+        reported.hasFolder = !isFolderMissing
+        reported.isConnected = isConnected
+        reported.needsSignIn = isSignInRequired
+        reported.serverError = serverError
+        reported.engine = confirmedActivity
+        reported.isPasswordUnsaved = isPasswordUnsaved
+        reported.isAwaitingImport = status.isAwaitingImport
+        reported.databaseProblem = databaseProblem
+        reported.databaseLosses = databaseLosses
+        reported.problems = allProblems
+        reported.excluded = excludedItems
+        reported.questions = engineStatus.report?.questions
+        reported.onlyHere = engineStatus.report?.onlyHere
+        reported.logsDirectory = logsDirectory
+        // One unanswered request is enough to wait for.
+        guard let engine, let facts = try? await engine.reportFacts() else { return reported }
+        reported.facts = facts
+        reported.questions = (try? await engine.questions()) ?? reported.questions
+        reported.onlyHere = (try? await engine.onlyHere()) ?? reported.onlyHere
+        if let changes = try? await engine.changes() {
+            reported.queue = changes + ((try? await engine.runningDownloads()) ?? [])
+        }
+        return reported
+    }
+
+    // MARK: - Connection
+
+    private func keepConnected() async {
+        var failures = 0
+        var mustAskServer = false
+        while !Task.isCancelled {
+            await refreshFolder()
+            isWoken = false
+            guard isFolderEnabled, let engine = currentEngine() else {
+                await pause(for: Self.checkInterval)
+                continue
+            }
+            do {
+                if mustAskServer { try await askServer() }
+                if isAnsweringDatabase {
+                    await waitForDatabaseAnswer()
+                    continue
+                }
+                try await connect(engine)
+                mustAskServer = false
+                failures = await staysConnected(engine) ? 0 : failures + 1
+            } catch {
+                if Task.isCancelled { return }
+                failures += 1
+                logger.error("Not connected: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+                if let error = error as? AccountSetupError {
+                    // The engine can answer for the server before it gets to its database.
+                    await readDatabaseProblem(engine)
+                    mustAskServer = [.connection, .invalidCredentials].contains(error.code)
+                    // The server itself decides whether the password is refused.
+                    if error.code == .invalidCredentials { try? await askServer() }
+                }
+                // Repeating a refused password makes the server slow down every client on this network.
+                if isSignInRequired { return }
+            }
+            if failures > 0 {
+                await pause(for: failures < Self.failuresBeforeSlowing ? Self.checkInterval : Self.slowInterval)
+            }
+        }
+    }
+
+    private func currentEngine() -> (any EngineLink)? {
+        if let engine { return engine }
+        guard let folder, let events else { return nil }
+        let created = services.engine(folder.domain, events)
+        created.onInterruption = { [weak self] in
+            guard let self else { return }
+            isInterrupted = true
+            // During setup the failure is reported there, and must not shorten the pause after it.
+            if isConnected { wake() }
+        }
+        engine = created
+        return created
+    }
+
+    private func connect(_ engine: any EngineLink) async throws {
+        isInterrupted = false
+        // The engine reports its activity again to every new connection.
+        connectionLost()
+        try await engine.connect()
+        try await sendAccount(to: engine)
+        // The engine sets an account up only with its database.
+        databaseProblem = nil
+        isConnected = true
+        await readFailures()
+        await readDatabaseLosses(engine)
+        try Task.checkCancellation()
+        // Reports are lost while there is no connection.
+        mustRequestExcludedItems = true
+        pendingReads?.yield()
+    }
+
+    private func connectionLost() {
+        isConnected = false
+        engineStatus.connectionLost()
+        forgetUncountedItems()
+    }
+
+    private func sendAccount(to engine: any EngineLink) async throws {
+        let password = try await savedPassword()
+        try Task.checkCancellation()
+        guard let password else {
+            requireSignIn()
+            throw ServerError.unauthorized
+        }
+        let credentials = EngineCredentials(
+            loginName: account.loginName, userID: account.userID, password: password, server: account.server
+        )
+        var isSaved = true
+        do {
+            try await engine.configure(credentials, ignoring: services.ignoredPatterns())
+        } catch let error as AccountSetupError where error.code == .credentialStorageUnavailable {
+            isSaved = false
+        }
+        try Task.checkCancellation()
+        isPasswordUnsaved = !isSaved
+        // An unsaved one is read again by a restarted extension, which then still needs the former.
+        if isSaved { releaseFormerPasswords() }
+    }
+
+    /// Returns when the connection is lost: whether it had passed a check before.
+    private func staysConnected(_ engine: any EngineLink) async -> Bool {
+        var checks = 0
+        let earlierAnswers = endedDatabaseAnswers
+        while !Task.isCancelled {
+            if isAnsweringDatabase {
+                await waitForDatabaseAnswer()
+                continue
+            }
+            if isFolderEnabled, !isInterrupted { await pause(for: Self.checkInterval) }
+            if isAnsweringDatabase { continue }
+            guard isFolderEnabled, !isInterrupted, await engine.isAlive() else {
+                // The answer can have been given while the engine was asked.
+                if isAnsweringDatabase { continue }
+                break
+            }
+            checks += 1
+            if isPasswordUnsaved, checks.isMultiple(of: Self.checksBetweenSaves) {
+                // An answer given while the save ran must not lose its connection.
+                guard await savesPassword(with: engine) || isAnsweringDatabase else { break }
+            }
+        }
+        if !Task.isCancelled {
+            connectionLost()
+            engine.invalidate()
+        }
+        // Losing a connection over an answer is no failure to pause after: what the answer lost waits to be told.
+        return checks > 0 || endedDatabaseAnswers != earlierAnswers
+    }
+
+    /// Returns whether the account still works, saved or not.
+    private func savesPassword(with engine: any EngineLink) async -> Bool {
+        do {
+            try await sendAccount(to: engine)
+            return true
+        } catch let error as AccountSetupError where error.code == .connection {
+            // The engine keeps the account it has while the server cannot be reached.
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func askServer() async throws {
+        let password = try await savedPassword()
+        do {
+            guard let password else { throw ServerError.unauthorized }
+            _ = try await services.server(account.server, account.loginName, password).currentUser()
+        } catch {
+            try Task.checkCancellation()
+            if error as? ServerError == .unauthorized { requireSignIn() }
+            throw error
+        }
+    }
+
+    private func savedPassword() async throws -> String? {
+        try await AccountServices.offMainActor { [passwords = services.passwords, id] in
+            try passwords.password(for: id)
+        }
+    }
+
+    /// Stops sending the password. The connection stays open, because closing it could drop the last request.
+    private func requireSignIn() {
+        isSignInRequired = true
+        work?.cancel()
+        connectionLost()
+        pendingActions.stop()
+        mustEngineForget = true
+        makeEngineForget()
+    }
+
+    /// Connects once if necessary; the next refusal tries again.
+    private func makeEngineForget() {
+        guard mustEngineForget, let engine = currentEngine() else { return }
+        if engine.forgetAccount() {
+            mustEngineForget = false
+            return
+        }
+        forgetting?.cancel()
+        forgetting = Task {
+            engineStatus.connectionLost()
+            forgetUncountedItems()
+            do {
+                try await engine.connect()
+            } catch {
+                logger.error("No connection to forget the account: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+                return
+            }
+            if !Task.isCancelled, engine.forgetAccount() { mustEngineForget = false }
+        }
+    }
+
+    private func stopForgetting() {
+        forgetting?.cancel()
+        forgetting = nil
+        mustEngineForget = false
+    }
+
+    // MARK: - Changes on the server
+
+    /// Has macOS look for changes and try the items again that wait because of an error.
+    func checkForChanges() async {
+        guard let monitor else { return }
+        mustRetryAll = true
+        await monitor.checkNow()
+    }
+
+    private func startMonitoring(_ folder: AccountFolder) {
+        monitoringRun += 1
+        let run = monitoringRun
+        serverError = nil
+        hasServerAnswered = false
+        areChangesSignalled = false
+        let (reads, pendingReads) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        self.pendingReads = pendingReads
+        pendingReads.yield()
+        let monitor = ChangeMonitor(
+            fetchETag: { [weak self] () throws(ServerError) in
+                guard let self else { throw .cancelled }
+                return try await rootETag(in: run)
+            },
+            signal: { [weak self] in await self?.signalChanges(in: run) ?? false },
+            report: { [weak self] in await self?.serverAnswered($0, in: run) },
+            sleep: services.sleepBetweenServerChecks
+        )
+        self.monitor = monitor
+        monitoring = Task { [weak self, folders = services.folders] in
+            await withDiscardingTaskGroup { group in
+                group.addTask { await monitor.run() }
+                group.addTask {
+                    for await _ in folders.pendingItemChanges() { pendingReads.yield() }
+                }
+                // Apart from the checks, because macOS can take long to say where the items are.
+                group.addTask {
+                    for await _ in reads {
+                        await self?.readPendingItems(of: folder, in: run)
+                        await self?.updateExcludedItems(of: folder, in: run)
+                    }
+                }
+                group.addTask {
+                    for await transfers in folders.transfers(of: folder) { await self?.follow(transfers, in: run) }
+                }
+            }
+        }
+    }
+
+    private func stopMonitoring() {
+        monitoringRun += 1
+        monitoring?.cancel()
+        monitoring = nil
+        monitor = nil
+        pendingReads = nil
+        transfers = nil
+        isPendingListComplete = nil
+    }
+
+    private func rootETag(in run: Int) async throws(ServerError) -> String {
+        // A check can wait in line while the session stops.
+        guard run == monitoringRun else { throw .cancelled }
+        let password: String?
+        do {
+            password = try await savedPassword()
+        } catch {
+            logger.error("Could not read the password: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            // Not the server's answer, but without one the last answer is no longer known to hold.
+            if run == monitoringRun { hasServerAnswered = false }
+            throw .cancelled
+        }
+        guard run == monitoringRun else { throw .cancelled }
+        guard let password else { throw .unauthorized }
+        return try await services.server(account.server, account.loginName, password).rootETag(userID: account.userID)
+    }
+
+    private func signalChanges(in run: Int) async -> Bool {
+        guard run == monitoringRun else { return false }
+        let isSignalled = await currentEngine()?.signalChanges() ?? false
+        if run == monitoringRun { areChangesSignalled = isSignalled }
+        return isSignalled
+    }
+
+    private func serverAnswered(_ error: ServerError?, in run: Int) async {
+        guard run == monitoringRun else { return }
+        let isBack = error == nil && serverError != nil
+        serverError = error
+        serverChecks += 1
+        pendingActions.serverAnswered(error)
+        pendingReads?.yield()
+        guard error == nil else {
+            if error == .unauthorized {
+                if isSignInRequired { makeEngineForget() } else { requireSignIn() }
+            }
+            return
+        }
+
+        hasServerAnswered = true
+        if isSignInRequired {
+            isSignInRequired = false
+            stopForgetting()
+            work = Task { await keepConnected() }
+        } else if isBack, !isConnected {
+            wake()
+        }
+        if isConnected { await readFailures() }
+        guard run == monitoringRun, let folder else { return }
+
+        // The server accepted the password just now, so what it refused before can go on.
+        let refused = Set(allProblems.filter(\.isRefusedLogin).map(\.id))
+        let itemsWaiting = Set(allProblems.filter(\.waitsForServer).map(\.id)).union(refused)
+        let hasUnreadChanges = engineStatus.report?.hasReadRemoteChanges == false || allProblems.contains(where: \.isReading)
+        // No item has an empty identifier.
+        let isDue = retryPace.isDue(for: hasUnreadChanges ? itemsWaiting.union([""]) : itemsWaiting)
+        let wasAsked = mustRetryAll
+        mustRetryAll = false
+        if isBack || wasAsked {
+            _ = await services.folders.retryItems(
+                of: folder, waitingFor: [.serverUnreachable, .notAuthenticated, .cannotSynchronize, .insufficientQuota]
+            )
+        } else if isDue, !itemsWaiting.isEmpty {
+            // An item can wait for this although the server never went away.
+            let errors: [NSFileProviderError.Code] = refused.isEmpty ? [.serverUnreachable] : [.serverUnreachable, .notAuthenticated]
+            _ = await services.folders.retryItems(of: folder, waitingFor: errors)
+        }
+        // "Check for Changes" has already signalled.
+        if hasUnreadChanges, !wasAsked, isBack || isDue, run == monitoringRun { _ = await engine?.signalChanges() }
+    }
+
+    // MARK: - Items
+
+    func engineReported(_ activity: EngineActivity) {
+        engineStatus.reported(activity)
+        if activity == .failed { engineFailuresChanged() }
+    }
+
+    func engineFailuresChanged() {
+        if isConnected { Task { await readFailures() } }
+    }
+
+    private func readFailures() async {
+        guard let engine else { return }
+        let read = engineStatus.startReading()
+        engineStatus.finishReading(read, await engine.openFailures())
+        pendingActions.listChanged(engineStatus.report)
+        if engineStatus.report?.isAwaitingImport == false { hasAskedMacOS = false }
+        // Without its database the engine cannot list anything.
+        if engineStatus.report == nil {
+            await readDatabaseProblem(engine)
+        } else if databaseProblem != nil {
+            databaseProblem = nil
+            await readDatabaseLosses(engine)
+        }
+        await checkUnsentItems()
+    }
+
+    private func forgetUncountedItems() {
+        uncountedItems = []
+        checkedItems = []
+        lastItemCheck += 1
+    }
+
+    /// macOS can list items which a cut report leaves out, and only the engine knows whether it has counted them.
+    private func checkUnsentItems() async {
+        // An engine which does not say its total does not know the question either.
+        guard let engine, let report = engineStatus.report, report.isCut, !report.isTotalUnknown else { return }
+        let unsent = report.unsentItems(of: allProblems)
+        guard !unsent.isEmpty else { return }
+        lastItemCheck += 1
+        let check = lastItemCheck
+        guard let counted = await engine.items(countedAmong: unsent), check == lastItemCheck else { return }
+        checkedItems = Set(unsent)
+        uncountedItems = checkedItems.subtracting(counted)
+    }
+
+    private func readDatabaseLosses(_ engine: any EngineLink) async {
+        do {
+            if let losses = try await engine.databaseLosses() { databaseLosses = losses }
+        } catch {
+            logger.error("Could not ask what a repair lost: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    func askMacOSAgain() async throws {
+        askMacOSFailure = nil
+        do {
+            guard let engine else { throw EngineError.notConnected }
+            try await engine.offerItemsAgain()
+        } catch {
+            askMacOSFailure = ActionMessage.text(for: error)
+            throw error
+        }
+        hasAskedMacOS = true
+    }
+
+    func dismissDatabaseLosses() async {
+        guard let losses = databaseLosses else { return }
+        databaseLosses = nil
+        do {
+            // It comes back with the next connection if the engine does not hear this.
+            try await engine?.acknowledgeDatabaseLosses(losses)
+        } catch {
+            logger.error("Could not say that the losses were shown: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    private func readDatabaseProblem(_ engine: any EngineLink) async {
+        do {
+            databaseProblem = try await engine.databaseProblem()
+        } catch {
+            // Not answered is not solved: keep what is known.
+            logger.error("Could not ask about the database: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    /// Returns what was lost, or nil if there is no such question anymore.
+    @discardableResult
+    func answerDatabaseProblem(with choice: DatabaseProblem.Choice) async throws -> DatabaseProblem.Losses? {
+        guard let problem = databaseProblem, problem.choices.contains(choice), !isAnsweringDatabase, let engine else { return nil }
+        if choice == .notNow { return DatabaseProblem.Losses() }
+        isAnsweringDatabase = true
+        defer {
+            isAnsweringDatabase = false
+            endedDatabaseAnswers += 1
+            wake()
+        }
+        let lost: DatabaseProblem.Losses?
+        do {
+            lost = try await engine.answerDatabaseProblem(problem, with: choice)
+        } catch {
+            // The engine may have done it all the same.
+            await readDatabaseLosses(engine)
+            throw error
+        }
+        guard let lost else {
+            await readDatabaseProblem(engine)
+            return nil
+        }
+        databaseProblem = nil
+        if !lost.isEmpty { databaseLosses = lost }
+        await readDatabaseLosses(engine)
+        return lost
+    }
+
+    private func readPendingItems(of folder: AccountFolder, in run: Int) async {
+        var pending: PendingItems?
+        do {
+            pending = try await services.folders.pendingItems(of: folder)
+        } catch {
+            logger.error("Could not list the waiting items: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+        guard run == monitoringRun else { return }
+        isPendingListComplete = pending?.isComplete
+        if let pending { problems.update(with: pending) }
+        await checkUnsentItems()
+    }
+
+    func engineExcluded(_ item: SyncProblem) {
+        excludedByPath[item.path] = ExcludedItem(item: item, reportedAtCheck: serverChecks)
+        pathsReportedDuringCheck.insert(item.path)
+    }
+
+    /// Nobody tells the app that an excluded item was moved, deleted or replaced.
+    private func updateExcludedItems(of folder: AccountFolder, in run: Int) async {
+        await dropFormerExcludedItems(of: folder, in: run)
+        guard mustRequestExcludedItems, isConnected, run == monitoringRun else { return }
+        mustRequestExcludedItems = false
+        if await !services.folders.retryItems(of: folder, waitingFor: [.excludedFromSync]) {
+            mustRequestExcludedItems = true
+        }
+    }
+
+    private func dropFormerExcludedItems(of folder: AccountFolder, in run: Int) async {
+        guard !excludedByPath.isEmpty else { return }
+        pathsReportedDuringCheck = []
+        let states: [String: ReportedItemState]
+        do {
+            states = try await services.folders.states(ofItemsAt: Array(excludedByPath.keys), in: folder)
+        } catch {
+            logger.error("Could not look for the excluded items: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            return
+        }
+        guard run == monitoringRun else { return }
+        for (path, state) in states where !pathsReportedDuringCheck.contains(path) {
+            guard let reportedAtCheck = excludedByPath[path]?.reportedAtCheck else { continue }
+            switch state {
+                case .excluded:
+                    missingPaths.remove(path)
+                case .missing:
+                    excludedByPath[path] = nil
+                    if missingPaths.insert(path).inserted { mustRequestExcludedItems = true }
+                case .synced:
+                    missingPaths.remove(path)
+                    // macOS marks an item as excluded only some time after the report.
+                    if serverChecks >= reportedAtCheck + 2 { excludedByPath[path] = nil }
+            }
+        }
+    }
+
+    private func follow(_ transfers: TransferProgress?, in run: Int) {
+        if run == monitoringRun { self.transfers = transfers }
+    }
+
+    // MARK: - Pauses
+
+    /// Suspends in every round, whatever woke the loop before: the answer needs the main actor to arrive.
+    private func waitForDatabaseAnswer() async {
+        while isAnsweringDatabase, !Task.isCancelled {
+            isWoken = false
+            await pause(for: Self.checkInterval)
+        }
+    }
+
+    private func pause(for duration: Duration) async {
+        guard !isWoken, !Task.isCancelled else {
+            isWoken = false
+            return
+        }
+        let sleep = services.sleep
+        let current = Task { await sleep(duration) }
+        pause = current
+        await withTaskCancellationHandler { await current.value } onCancel: { current.cancel() }
+        isWoken = false
+    }
+
+    private func wake() {
+        isWoken = true
+        pause?.cancel()
+    }
+}

@@ -1,0 +1,341 @@
+//  SPDX-FileCopyrightText: 2023 Nextcloud GmbH and Nextcloud contributors
+//  SPDX-License-Identifier: LGPL-3.0-or-later
+
+@preconcurrency import FileProvider
+import Foundation
+
+///
+/// Used as a semantic mapping for ``ItemMetadata/status``.
+///
+public enum Status: Int {
+    case downloadError = -4
+    case downloading = -3
+    case inDownload = -2
+
+    case normal = 0
+
+    case inUpload = 2
+    case uploading = 3
+    case uploadError = 4
+    case uploadAwaitingReconciliation = 5
+    case uploadConflictCopy = 6
+}
+
+///
+/// Requirements for the data model implementations of file provider items.
+///
+public protocol ItemMetadata: Equatable {
+    var ocId: String { get set }
+    var account: String { get set }
+    var checksums: String { get set }
+    var chunkUploadId: String? { get set }
+    var classFile: String { get set }
+    var commentsUnread: Bool { get set }
+    var contentType: String { get set }
+    var creationDate: Date { get set }
+    var dataFingerprint: String { get set }
+    var date: Date { get set }
+    var syncTime: Date { get set }
+    var deleted: Bool { get set }
+    var directory: Bool { get set }
+    var downloadURL: String { get set }
+    var e2eEncrypted: Bool { get set }
+    var etag: String { get set }
+    var fileProviderContentVersion: String? { get set }
+    var favorite: Bool { get set }
+    var fileId: String { get set }
+    var fileName: String { get set } // What the file's real file name is
+    var fileNameView: String { get set } // What the user sees (usually same as fileName)
+    var hasPreview: Bool { get set }
+    var hidden: Bool { get set }
+    var iconName: String { get set }
+    var iconUrl: String { get set }
+
+    ///
+    /// This is a lock file which was created on the local device and not introduced through synchronization with the server.
+    ///
+    var isLockFileOfLocalOrigin: Bool { get set }
+
+    var mountType: String { get set }
+    var name: String { get set } // for unifiedSearch is the provider.id
+    var note: String { get set }
+    var ownerId: String { get set }
+    var ownerDisplayName: String { get set }
+    var livePhotoFile: String? { get set }
+    var lock: Bool { get set }
+    var lockOwner: String? { get set }
+    var lockOwnerEditor: String? { get set }
+    var lockOwnerType: Int? { get set }
+    var lockOwnerDisplayName: String? { get set }
+    var lockTime: Date? { get set } // Time the file was locked
+    var lockTimeOut: Date? { get set } // Time the file's lock will expire
+    var lockToken: String? { get set }
+    var path: String { get set }
+    var permissions: String { get set }
+    var shareType: [Int] { get set }
+    var quotaUsedBytes: Int64 { get set }
+    var quotaAvailableBytes: Int64 { get set }
+    var resourceType: String { get set }
+    var richWorkspace: String? { get set }
+    var serverUrl: String { get set } // For parent folder! Retrieve the full remote url via .remotePath()
+    var session: String? { get set }
+    var sessionError: String? { get set }
+    var sessionTaskIdentifier: Int? { get set }
+    var sharePermissionsCollaborationServices: Int { get set }
+    // TODO: Find a way to compare these two below in remote state check
+    var sharePermissionsCloudMesh: [String] { get set }
+    var size: Int64 { get set }
+    var status: Int { get set }
+    var tags: [String] { get set }
+    var downloaded: Bool { get set }
+    var uploaded: Bool { get set }
+    var keepDownloaded: Bool { get set }
+    var visitedDirectory: Bool { get set }
+    var trashbinFileName: String { get set }
+    var trashbinOriginalLocation: String { get set }
+    var trashbinDeletionTime: Date { get set }
+    var uploadDate: Date { get set }
+    var urlBase: String { get set }
+    var user: String { get set } // The user who owns the file (Nextcloud username)
+    var userId: String { get set } // The user who owns the file (backend user id)
+    // (relevant for alt. backends like LDAP)
+}
+
+public extension ItemMetadata {
+    /// Whether two metadata values identify the same account and remote path,
+    /// ignoring Unicode canonical-equivalence differences.
+    func hasSameLocation(as comparingMetadata: any ItemMetadata) -> Bool {
+        account == comparingMetadata.account
+            && serverUrl.precomposedStringWithCanonicalMapping == comparingMetadata.serverUrl.precomposedStringWithCanonicalMapping
+            && fileName.precomposedStringWithCanonicalMapping == comparingMetadata.fileName.precomposedStringWithCanonicalMapping
+    }
+
+    /// Whether this item has the given remote path, ignoring Unicode canonical-equivalence differences.
+    func hasSameRemotePath(as path: String) -> Bool {
+        remotePath().precomposedStringWithCanonicalMapping == path.precomposedStringWithCanonicalMapping
+    }
+
+    /// Whether this item is below the given remote directory path, ignoring Unicode canonical-equivalence differences.
+    func isDescendant(of path: String) -> Bool {
+        remotePath().precomposedStringWithCanonicalMapping.hasPrefix(
+            path.precomposedStringWithCanonicalMapping + "/"
+        )
+    }
+
+    /// Whether the server gave out this item, also when a local change of it is still pending.
+    internal var isOnServer: Bool {
+        uploaded || !etag.isEmpty
+    }
+
+    /// Whether macOS or this Mac made the identifier, so the server never had the item and no listing can have it.
+    internal var isNeverUploaded: Bool {
+        !isOnServer && !Item.hasFormOfServer(.init(ocId))
+    }
+
+    /// A file the server never had that waited for its folder, also as an earlier build left it.
+    internal var waitsAsNewFile: Bool {
+        !deleted && isNeverUploaded && !mayHaveCreatedConflictCopy && (isPendingConflictCopy || requiresUploadListing)
+    }
+
+    var livePhoto: Bool {
+        livePhotoFile != nil && livePhotoFile?.isEmpty == false
+    }
+
+    var isDownloadUpload: Bool {
+        isDownload || isUpload
+    }
+
+    var isDownload: Bool {
+        status == Status.inDownload.rawValue || status == Status.downloading.rawValue
+    }
+
+    var isUpload: Bool {
+        status == Status.inUpload.rawValue
+            || status == Status.uploading.rawValue
+            || (isPendingConflictCopy && session?.isEmpty == false)
+    }
+
+    internal var isPendingConflictCopy: Bool {
+        status == Status.uploadConflictCopy.rawValue
+    }
+
+    internal var allowsRemoteActions: Bool {
+        !deleted && !isPendingConflictCopy
+    }
+
+    internal var hasPendingUpload: Bool {
+        !deleted && (isUpload || (!uploaded && hasUploadError))
+    }
+
+    /// A listing can refresh the server version while a rejected edit still needs reconciliation.
+    internal var retainsLocalUpload: Bool {
+        hasPendingUpload || (!deleted && status == Status.uploadError.rawValue)
+    }
+
+    /// The server refused an edit, and a listing since then recorded what the server has instead.
+    internal var holdsServerVersionOfRefusedEdit: Bool {
+        !deleted && !directory && !isTrashed && uploaded && !etag.isEmpty
+            && status == Status.uploadError.rawValue
+            && (uploadRecovery == nil || uploadRecovery?.conflictNeedsRefresh == false)
+    }
+
+    /// Whether the contents macOS has in this version are what the server listed last. After a restore from the Trash it can have the recorded version of the trash or, when it did not notice that one, the ETag.
+    func isServerVersion(_ contentVersion: Data) -> Bool {
+        !Self.isUnfetchedContentVersion(contentVersion) && [fileProviderContentVersion ?? etag, etag].contains { !$0.isEmpty && Data($0.utf8) == contentVersion }
+    }
+
+    /// macOS gets this in place of the ETag while it does not have the contents, so that an edit which names it counts as made in other contents.
+    static func unfetchedContentVersion(of etag: String) -> String {
+        "unfetched:" + etag
+    }
+
+    static func isUnfetchedContentVersion(_ contentVersion: Data) -> Bool {
+        contentVersion.starts(with: Data(unfetchedContentVersion(of: "").utf8))
+    }
+
+    var awaitsContents: Bool {
+        fileProviderContentVersion.map { Self.isUnfetchedContentVersion(Data($0.utf8)) } ?? false
+    }
+
+    mutating func noteContents(areAwaited: Bool) {
+        if areAwaited {
+            fileProviderContentVersion = Self.unfetchedContentVersion(of: etag)
+        } else if awaitsContents {
+            fileProviderContentVersion = nil
+        }
+    }
+
+    internal var requiresSourceVerificationForMutation: Bool {
+        retainsLocalUpload || uploadRecovery != nil
+    }
+
+    internal var hasUploadError: Bool {
+        status == Status.uploadError.rawValue
+            || status == Status.uploadAwaitingReconciliation.rawValue
+            || (isPendingConflictCopy && !isUpload)
+    }
+
+    var awaitsUploadVerification: Bool {
+        isPendingConflictCopy ? uploadRecovery?.conflictCopyReceipt != nil : uploadRecovery?.editReceipt != nil
+    }
+
+    /// A receipt allows a targeted readback while a rejected edit needs a fresh listing.
+    internal var requiresUploadListing: Bool {
+        status == Status.uploadAwaitingReconciliation.rawValue && !awaitsUploadVerification
+    }
+
+    /// The write of a pending conflict copy started and nothing says that it failed, also when the process ended meanwhile. The server can have the copy under an identifier nobody knows.
+    var mayHaveCreatedConflictCopy: Bool {
+        isPendingConflictCopy && isUpload && uploadRecovery?.isConflictCopyStaging != true
+    }
+
+    var requiresExplicitConflictCopyRecovery: Bool {
+        guard isPendingConflictCopy, let receipt = uploadRecovery?.conflictCopyReceipt else { return false }
+        return receipt.digest == nil
+    }
+
+    var acceptedUploadDigest: String? {
+        isPendingConflictCopy ? uploadRecovery?.conflictCopyReceipt?.digest : nil
+    }
+
+    internal var uploadRecovery: UploadRecovery? {
+        UploadRecovery(session: session)
+    }
+
+    /// Whether the server's file ID belongs to this item. In the trash it lists nothing else. A file created here has no file ID until a listing, but its item ID begins with it.
+    func isNamed(byFileId id: String) -> Bool {
+        guard fileId.isEmpty else { return fileId == id }
+        return Int(id).map { ocId.hasPrefix(String(format: "%08ld", $0)) } == true
+    }
+
+    var isTrashed: Bool {
+        serverUrl.hasPrefix(urlBase + Account.webDavTrashUrlSuffix + userId + "/trash")
+    }
+
+    mutating func apply(fileName: String) {
+        self.fileName = fileName
+        fileNameView = fileName
+        name = fileName
+    }
+
+    /// Keep the permissions the parent's listing stored for a folder other than the root, because a mount point's own read returns its storage's permissions instead.
+    mutating func keepPermissionsListedByParent(from existing: any ItemMetadata) {
+        guard directory, ocId != NSFileProviderItemIdentifier.rootContainer.rawValue else { return }
+
+        permissions = existing.permissions
+    }
+
+    mutating func apply(account: Account) {
+        self.account = account.ncKitAccount
+        user = account.username
+        userId = account.id
+        urlBase = account.serverUrl
+    }
+
+    func isInSameDatabaseStoreableRemoteState(_ comparingMetadata: any ItemMetadata)
+        -> Bool
+    {
+        comparingMetadata.etag.utf8.elementsEqual(etag.utf8)
+            && comparingMetadata.fileNameView == fileNameView
+            && comparingMetadata.date == date
+            && comparingMetadata.permissions == permissions
+            && comparingMetadata.hasPreview == hasPreview
+            && comparingMetadata.note == note
+            && comparingMetadata.lock == lock
+            && comparingMetadata.lockTimeOut == lockTimeOut
+            && comparingMetadata.sharePermissionsCollaborationServices
+            == sharePermissionsCollaborationServices
+            && comparingMetadata.favorite == favorite
+            && comparingMetadata.size == size
+    }
+
+    /// Returns false if the user is lokced out of the file. I.e. The file is locked but by someone else
+    func canUnlock(as user: String) -> Bool {
+        !lock || (lockOwner == user && lockOwnerType == 0)
+    }
+
+    func thumbnailUrl(size: CGSize) -> URL? {
+        guard hasPreview else {
+            return nil
+        }
+
+        return URL(string: urlBase.urlEncoded ?? "")?
+            .appending(components: "index.php", "core", "preview")
+            .appending(queryItems: [
+                .init(name: "fileId", value: fileId),
+                .init(name: "x", value: "\(size.width)"),
+                .init(name: "y", value: "\(size.height)"),
+                .init(name: "a", value: "true")
+            ])
+    }
+
+    /// Whether the row is a parked directory or below one, so its path exists only in the database.
+    var isAtHoldingPath: Bool {
+        remotePath().contains(FolderPlacement.holdingNameSeparator)
+    }
+
+    /// The name a parked directory had before it was parked, or the name of any other row.
+    var fileNameBeforeParking: String {
+        let separator = FolderPlacement.holdingNameSeparator
+        guard fileName.hasSuffix(separator + ocId) else {
+            return fileName
+        }
+
+        // A directory parked while deleted carries the separator twice.
+        var name = fileName.dropLast((separator + ocId).count)
+        if name.hasSuffix(separator) {
+            name = name.dropLast(separator.count)
+        }
+        return String(name)
+    }
+
+    func remotePath() -> String {
+        if ocId == NSFileProviderItemIdentifier.rootContainer.rawValue {
+            // For the root container the fileName is defined by NextcloudKit.shared.nkCommonInstance.rootFileName.
+            // --> appending the fileName to that is not correct, as it most likely won't exist.
+            return serverUrl
+        }
+
+        return "\(serverUrl)/\(fileName)"
+    }
+}

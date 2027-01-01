@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Bruma project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import ClientCore
+import SwiftUI
+
+/// The Settings window of the running app. General and Advanced arrive with their functions.
+struct SettingsView: View {
+    let model: AppModel
+    let removal: AccountRemoval
+    let selection: SettingsSelection
+    let request: AddAccountRequest
+
+    var body: some View {
+        TabView {
+            Tab("Accounts", systemImage: "person.crop.circle") {
+                LiveAccountsSettings(model: model, removal: removal, selection: selection, request: request)
+            }
+        }
+    }
+}
+
+/// The account Settings was last asked to show.
+@MainActor @Observable final class SettingsSelection {
+    var account: UUID?
+}
+
+private struct LiveAccountsSettings: View {
+    let model: AppModel
+    let removal: AccountRemoval
+    let selection: SettingsSelection
+    let request: AddAccountRequest
+    @Environment(\.openWindow) private var openWindow
+    @State private var window: NSWindow?
+
+    var body: some View {
+        @Bindable var selection = selection
+        AccountsSettings(content: AccountsContent(model, removing: removal.removing), selection: $selection.account, actions: actions)
+            .background(WindowReader(window: $window))
+    }
+
+    private var actions: AccountsActions {
+        AccountsActions(
+            add: {
+                request.ask()
+                AppPresence.live.show { openWindow(id: "add-account") }
+            },
+            remove: { id in
+                guard let session = session(id) else { return }
+                Task { [window] in await removal.remove(session, with: removalActions(on: window)) }
+            },
+            showInFinder: { id in Task { await session(id)?.showInFinder() } },
+            openInBrowser: { session($0)?.openInBrowser() },
+            perform: { button, id in
+                switch button {
+                    case .signIn:
+                        request.ask(toSignIn: id)
+                        AppPresence.live.show { openWindow(id: "add-account") }
+                    case .openSystemSettings: SystemSettings.openFileProviders()
+                    case .openFinder: Task { await session(id)?.showInFinder() }
+                    // The question is a row under Needs Attention there.
+                    case .showQuestion:
+                        AppPresence.live.show { openWindow(id: "sync-status") }
+                }
+            }
+        )
+    }
+
+    private func session(_ id: UUID) -> AccountSession? { model.sessions.first { $0.id == id } }
+
+    private func removalActions(on window: NSWindow?) -> AccountRemoval.Actions {
+        AccountRemoval.Actions(
+            ask: { await ask($0, on: window) },
+            openSystemSettings: { SystemSettings.openFileProviders() },
+            openFinder: { await $0.showInFinder() }
+        )
+    }
+
+    private func ask(_ prompt: RemovalPrompt, on window: NSWindow?) async -> RemovalPrompt.Button {
+        let alert = NSAlert()
+        alert.messageText = prompt.title
+        alert.informativeText = prompt.message
+        for button in prompt.buttons {
+            let added = alert.addButton(withTitle: button.title)
+            if button == .remove {
+                added.hasDestructiveAction = true
+                // Return must not answer a question that loses something.
+                added.keyEquivalent = ""
+            }
+        }
+        AppPresence.live.activate()
+        // Without a window to ask on, nothing is removed.
+        guard let window, window.isVisible else { return .cancel }
+        let response = await alert.beginSheetModal(for: window)
+        let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        return prompt.buttons.indices.contains(index) ? prompt.buttons[index] : .cancel
+    }
+}
+
+/// The window a view is in, for alerts that belong to it.
+struct WindowReader: NSViewRepresentable {
+    @Binding var window: NSWindow?
+
+    func makeNSView(context _: Context) -> NSView { Reader { window = $0 } }
+    func updateNSView(_: NSView, context _: Context) {}
+
+    private final class Reader: NSView {
+        private let found: (NSWindow?) -> Void
+
+        init(found: @escaping (NSWindow?) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable) required init?(coder _: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let window = window
+            // Not while SwiftUI is updating the view.
+            Task { found(window) }
+        }
+    }
+}

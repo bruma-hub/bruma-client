@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Bruma project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import ClientCore
+import SwiftUI
+
+/// The accounts as the Accounts pane shows them.
+struct AccountsContent {
+    struct Account: Identifiable {
+        let id: UUID
+        let name, server: String
+        let state: SyncState
+        var detail: String?
+        var needsAttention = false
+        /// Nil if nothing is kept downloaded, or not known.
+        var kept: String?
+    }
+
+    var accounts: [Account] = []
+    /// Why the accounts are not known.
+    var problem: String?
+    var isLoaded = true
+    var removing: UUID?
+}
+
+extension AccountsContent {
+    @MainActor init(_ model: AppModel, removing: UUID?) {
+        accounts = model.sessions.map { session in
+            let state = session.state
+            let context = StatusText.Context(
+                state, accounts: [(session.status, session.account.serverLabel, model.listName(of: session))]
+            )
+            return Account(
+                id: session.id, name: model.listName(of: session), server: session.account.serverLabel, state: state,
+                // The server is already named above the status.
+                detail: state == .signInRequired ? nil : StatusText.detail(state, progress: session.transfers, context: context),
+                needsAttention: session.needsAttention, kept: session.status.claimedKept.map(StatusText.kept)
+            )
+        }
+        problem = model.startupProblem
+        isLoaded = model.isLoaded
+        self.removing = removing
+    }
+}
+
+struct AccountsActions {
+    var add: () -> Void = {}
+    var remove: (UUID) -> Void = { _ in }
+    var showInFinder: (UUID) -> Void = { _ in }
+    var openInBrowser: (UUID) -> Void = { _ in }
+    var perform: (AccountButton, UUID) -> Void = { _, _ in }
+}
+
+/// A list of accounts with add and remove buttons, and the selected account beside it.
+struct AccountsSettings: View {
+    let content: AccountsContent
+    @Binding var selection: UUID?
+    var actions = AccountsActions()
+
+    var body: some View {
+        Group {
+            if !content.accounts.isEmpty {
+                HStack(alignment: .top, spacing: 0) {
+                    list
+                    Divider()
+                    if let account = selected { details(of: account) }
+                }
+            } else if let problem = content.problem {
+                ContentUnavailableView("Accounts Not Available", systemImage: "exclamationmark.triangle", description: Text(problem))
+            } else if !content.isLoaded {
+                ProgressView("Connecting…")
+            } else {
+                ContentUnavailableView {
+                    Label("No Account", systemImage: "person.crop.circle")
+                } actions: {
+                    Button("Add Account…", action: actions.add)
+                }
+            }
+        }
+        .frame(width: 620, height: 400)
+    }
+
+    /// The first account if the one asked for is not there.
+    private var selected: AccountsContent.Account? {
+        content.accounts.first { $0.id == selection } ?? content.accounts.first
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            List(content.accounts, selection: Binding(get: { selected?.id }, set: { selection = $0 })) { account in
+                HStack {
+                    Text(account.name).lineLimit(1)
+                    Spacer()
+                    if account.needsAttention {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                            .accessibilityLabel("Needs attention")
+                    }
+                }
+                .help("\(account.name) — \(account.server)")
+                .accessibilityElement(children: .combine)
+            }
+            Divider()
+            HStack {
+                Button(action: actions.add) { Image(systemName: "plus").frame(width: 20, height: 20) }
+                    .help("Add Account")
+                    .accessibilityLabel("Add Account")
+                Button {
+                    if let selected { actions.remove(selected.id) }
+                } label: {
+                    Image(systemName: "minus").frame(width: 20, height: 20)
+                }
+                .help("Remove Account")
+                .accessibilityLabel("Remove Account")
+                .disabled(content.removing != nil)
+            }
+            .buttonStyle(.borderless)
+            .padding(6)
+        }
+        .frame(width: 200)
+    }
+
+    private func details(of account: AccountsContent.Account) -> some View {
+        Form {
+            Section {
+                VStack(alignment: .leading) {
+                    Text(account.name).font(.headline)
+                    Text(account.server).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            Section {
+                if content.removing == account.id {
+                    LabeledContent("Status") {
+                        HStack {
+                            ProgressView().controlSize(.small).accessibilityHidden(true)
+                            Text("Removing…")
+                        }
+                    }
+                } else {
+                    status(of: account)
+                }
+            }
+            Section {
+                HStack {
+                    Button("Show in Finder") { actions.showInFinder(account.id) }
+                        .disabled(account.state == .folderMissing)
+                    Button("Open in Browser") { actions.openInBrowser(account.id) }
+                }
+                .disabled(content.removing == account.id)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder private func status(of account: AccountsContent.Account) -> some View {
+        LabeledContent("Status") {
+            VStack(alignment: .trailing) {
+                Label(StatusText.title(account.state), systemImage: StatusText.rowSymbol(account.state))
+                if let detail = account.detail {
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        if let kept = account.kept {
+            LabeledContent("Kept Downloaded", value: kept)
+        }
+        let buttons = AccountButton.offered(in: account.state)
+        if !buttons.isEmpty {
+            HStack {
+                Spacer()
+                ForEach(buttons, id: \.self) { button in
+                    Button(button.title) { actions.perform(button, account.id) }
+                }
+            }
+        }
+    }
+}

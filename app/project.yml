@@ -87,6 +87,44 @@ targets:
           NSExtensionFileProviderSupportsFailingUploadOnConflict: true
           NSExtensionFileProviderAllowsContextualMenuDownloadEntry: false
           NSExtensionFileProviderAllowsUserControlledEviction: false
+          # Finder asks before it does anything. The engine puts the limit and the file counts in the folders' userInfo.
+          # Several items get no number: macOS counts only the items a rule matches, which may not be all that goes.
+          # An item without an inherited limit is compared with 100.
+          NSFileProviderUserInteractions:
+            - ActivationRule: 'action == "Trash" AND sourceItemsCount == 1 AND (sourceItemsCount > sourceItem.inheritedUserInfo.deletionThreshold.inherited OR sourceItem.userInfo.fileCount > sourceItem.inheritedUserInfo.deletionThreshold.inherited OR (sourceItem.inheritedUserInfo.deletionThreshold.inherited == nil AND (sourceItemsCount > 100 OR sourceItem.userInfo.fileCount > 100)))'
+              Alert:
+                LocalizedTitle:
+                  NSStringFormat: "Move “%@” to the Trash?"
+                  NSStringFormatValues: [firstMatchingItem.filename]
+                LocalizedSubTitle:
+                  NSStringFormat: It will also be removed from its folder on the server.
+                LocalizedRecoveryOptions: { Continue: Move to Trash, Cancel: Cancel }
+                RecoveryOptions: { Continue: true, Destructive: false }
+            - ActivationRule: 'action == "Trash" AND sourceItemsCount > 1 AND (sourceItemsCount > sourceItem.inheritedUserInfo.deletionThreshold.inherited OR sourceItem.userInfo.fileCount > sourceItem.inheritedUserInfo.deletionThreshold.inherited OR (sourceItem.inheritedUserInfo.deletionThreshold.inherited == nil AND (sourceItemsCount > 100 OR sourceItem.userInfo.fileCount > 100)))'
+              Alert:
+                LocalizedTitle:
+                  NSStringFormat: "Move the selected items to the Trash?"
+                LocalizedSubTitle:
+                  NSStringFormat: They will also be removed from their folder on the server.
+                LocalizedRecoveryOptions: { Continue: Move to Trash, Cancel: Cancel }
+                RecoveryOptions: { Continue: true, Destructive: false }
+            - ActivationRule: 'action == "Delete" AND sourceItemsCount == 1 AND (sourceItemsCount > sourceItem.inheritedUserInfo.deletionThreshold.inherited OR sourceItem.userInfo.fileCount > sourceItem.inheritedUserInfo.deletionThreshold.inherited OR (sourceItem.inheritedUserInfo.deletionThreshold.inherited == nil AND (sourceItemsCount > 100 OR sourceItem.userInfo.fileCount > 100)))'
+              Alert:
+                LocalizedTitle:
+                  NSStringFormat: "Delete “%@”?"
+                  NSStringFormatValues: [firstMatchingItem.filename]
+                LocalizedSubTitle:
+                  NSStringFormat: It will also be deleted from the server.
+                LocalizedRecoveryOptions: { Continue: Delete, Cancel: Cancel }
+                RecoveryOptions: { Continue: true, Destructive: true }
+            - ActivationRule: 'action == "Delete" AND sourceItemsCount > 1 AND (sourceItemsCount > sourceItem.inheritedUserInfo.deletionThreshold.inherited OR sourceItem.userInfo.fileCount > sourceItem.inheritedUserInfo.deletionThreshold.inherited OR (sourceItem.inheritedUserInfo.deletionThreshold.inherited == nil AND (sourceItemsCount > 100 OR sourceItem.userInfo.fileCount > 100)))'
+              Alert:
+                LocalizedTitle:
+                  NSStringFormat: "Delete the selected items?"
+                LocalizedSubTitle:
+                  NSStringFormat: They will also be deleted from the server. Selected folders are deleted with everything in them.
+                LocalizedRecoveryOptions: { Continue: Delete, Cancel: Cancel }
+                RecoveryOptions: { Continue: true, Destructive: true }
           NSFileProviderDecorations:
             - Identifier: $(CLIENT_EXTENSION_IDENTIFIER).keep-downloaded
               BadgeImageType: $(CLIENT_BUNDLE_IDENTIFIER).decoration.keep-downloaded

@@ -40,6 +40,33 @@ struct AppModelTests {
         #expect(world.servers.revoked == ["new"])
     }
 
+    // MARK: - Deletion warning
+
+    @Test func tellsTheEngineTheSavedWarningBeforeTheAccount() async throws {
+        world.warning.value = .above10
+        _ = try world.existingAccount()
+        await model.start()
+        let session = try #require(model.sessions.first)
+        #expect(await eventually { session.isConnected })
+
+        #expect(model.deletionWarning == .above10)
+        #expect(world.engine(of: session.id)?.warningsBeforeConfiguring == [.above10])
+        stopAll()
+    }
+
+    @Test func aChangedWarningIsSavedAndSentToEveryAccount() async throws {
+        _ = try world.existingAccount()
+        _ = try world.existingAccount(userID: "ben")
+        await model.start()
+        #expect(await eventually { model.sessions.count == 2 && model.sessions.allSatisfy(\.isConnected) })
+
+        model.deletionWarning = .never
+
+        #expect(world.warning.value == .never)
+        #expect(model.sessions.map { world.engine(of: $0.id)?.warnings.last } == [.never, .never])
+        stopAll()
+    }
+
     // MARK: - Adding
 
     @Test func addsAnAccountInOrder() async throws {

@@ -76,6 +76,14 @@ enum AccountError: LocalizedError, Equatable {
         return problems.isEmpty ? nil : problems.joined(separator: " ")
     }
 
+    /// One setting for all accounts.
+    var deletionWarning: DeletionWarning {
+        didSet {
+            services.saveDeletionWarning(deletionWarning)
+            sessions.forEach { $0.sendDeletionWarning() }
+        }
+    }
+
     var state: SyncState {
         // An unread list of accounts is neither empty nor in order.
         if startupProblem != nil { return .needsAttention }
@@ -133,6 +141,7 @@ enum AccountError: LocalizedError, Equatable {
 
     init(services: AccountServices) {
         self.services = services
+        deletionWarning = services.savedDeletionWarning()
     }
 
     isolated deinit {

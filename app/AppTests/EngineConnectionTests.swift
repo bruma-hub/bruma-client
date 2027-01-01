@@ -35,6 +35,14 @@ struct EngineConnectionTests {
         return condition()
     }
 
+    @Test func sendsTheDeletionWarningOnceConnected() async throws {
+        let connection = makeConnection { [peer] in $0(peer, nil) }
+        connection.warnBeforeDeleting(.always)
+        try await connection.connect()
+        connection.warnBeforeDeleting(.above50)
+        #expect(await eventually { peer.state.withLock { $0.deletionWarningLimits } == [50] })
+    }
+
     @Test func connectsAndConfigures() async throws {
         let connection = makeConnection { [peer] in $0(peer, nil) }
         try await connection.connect()

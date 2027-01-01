@@ -60,6 +60,20 @@ extension FileProviderExtension: ClientCommunicationProtocol {
         logger.info("Ignore list updated.")
     }
 
+    public func setDeletionWarningLimit(_ limit: Int) {
+        logger.info("Received the limit of the deletion alert.", [.name: "\(limit)"])
+        // Also without a database, which reads it when it opens.
+        config.deletionWarningLimit = limit
+
+        guard let dbManager = usableDatabase else { return }
+
+        if dbManager.setDeletionWarningLimit(limit) {
+            notifyChange()
+        }
+
+        handOverTopFoldersAgain()
+    }
+
     public func processFileIdsChanged(_ fileIds: [NSNumber], completionHandler: ((Bool) -> Void)?) {
         guard let completionHandler else {
             logger.error("Cannot process file ID changes, completion handler is nil.")

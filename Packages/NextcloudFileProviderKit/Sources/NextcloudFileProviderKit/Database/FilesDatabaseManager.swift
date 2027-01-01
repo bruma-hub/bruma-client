@@ -95,6 +95,9 @@ public final class FilesDatabaseManager: Sendable {
     /// The settings of the domain.
     let domainDefaults: FileProviderDomainDefaults
 
+    /// See ``whenFolderCountsChange(_:)``.
+    let folderCountHandler = OSAllocatedUnfairLock<(@Sendable (Set<String>) -> Void)?>(initialState: nil)
+
     /// See ``ComparedVersions``.
     let comparedVersions = ComparedVersions()
 
@@ -203,6 +206,7 @@ public final class FilesDatabaseManager: Sendable {
         repairPersistedLogicalAddresses()
         syncTimeCorrection.clampFutureSyncTimes()
         withdrawTrashOnce(domainDefaults)
+        reportFoldersForNewDeletionWarningLimit()
 
         syncTimeCorrection.followClock()
     }

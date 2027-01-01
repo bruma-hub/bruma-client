@@ -33,6 +33,8 @@ extension NSFileProviderService: EngineService {}
 @MainActor protocol EngineLink: AnyObject {
     var onInterruption: (() -> Void)? { get set }
     func connect() async throws
+    /// Does nothing without a connection.
+    func warnBeforeDeleting(_ warning: DeletionWarning)
     func configure(_ credentials: EngineCredentials, ignoring patterns: [String]) async throws
     func isAlive() async -> Bool
     func signalChanges() async -> Bool
@@ -202,6 +204,10 @@ extension NSFileProviderService: EngineService {}
         guard let service = identifiedService(for: "forgetAccount") else { return false }
         service.removeAccountConfig()
         return true
+    }
+
+    func warnBeforeDeleting(_ warning: DeletionWarning) {
+        identifiedService(for: "warnBeforeDeleting")?.setDeletionWarningLimit(warning.rawValue)
     }
 
     /// Everything the engine tried that is still not synced, and its questions; nil if the engine cannot tell.

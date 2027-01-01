@@ -4,7 +4,7 @@
 import ClientCore
 import SwiftUI
 
-/// The Settings window of the running app. General and Advanced arrive with their functions.
+/// The Settings window of the running app. Advanced arrives with its functions.
 struct SettingsView: View {
     let model: AppModel
     let removal: AccountRemoval
@@ -12,16 +12,26 @@ struct SettingsView: View {
     let request: AddAccountRequest
 
     var body: some View {
-        TabView {
-            Tab("Accounts", systemImage: "person.crop.circle") {
+        @Bindable var selection = selection
+        TabView(selection: $selection.pane) {
+            Tab("General", systemImage: "gearshape", value: SettingsPane.general) {
+                @Bindable var model = model
+                GeneralSettings(deletionWarning: $model.deletionWarning)
+            }
+            Tab("Accounts", systemImage: "person.crop.circle", value: SettingsPane.accounts) {
                 LiveAccountsSettings(model: model, removal: removal, selection: selection, request: request)
             }
         }
     }
 }
 
-/// The account Settings was last asked to show.
+enum SettingsPane {
+    case general, accounts
+}
+
+/// The pane Settings shows, and the account it was last asked to show.
 @MainActor @Observable final class SettingsSelection {
+    var pane = SettingsPane.general
     var account: UUID?
 }
 

@@ -40,15 +40,22 @@ extension FilesDatabaseManager {
             return true
         }
 
+        var newFiles: Set<String> = []
         let marked: Void? = database.write("Could not record the reported item state.", [.name: "\(metadatas.count) item(s)"], durability: .relaxed) { db in
             let now = Date().timeIntervalSinceReferenceDate
             var storedStateMarks: [(revision: Int64, ocId: String)] = []
+            newFiles = []
 
             for metadata in metadatas {
                 guard let row = try Row.fetchOne(db, sql: Self.storedStateSQL, arguments: [metadata.ocId]),
                       let stored = ItemMetadataRecord.decode(row, logger: logger)
                 else {
                     continue
+                }
+
+                // The folders above were counted without a file the system gets for the first time.
+                if row["reportedRevision"] as Int64? == nil, !stored.directory {
+                    newFiles.insert(metadata.ocId)
                 }
 
                 let staysUnseen = answersOnlyDates && (row["reportedRevision"] as Int64? ?? ReportedMark.unseen) == ReportedMark.unseen
@@ -79,6 +86,10 @@ extension FilesDatabaseManager {
 
                 return .commit
             }
+        }
+
+        if marked != nil {
+            folderCountsChanged(byFiles: newFiles)
         }
 
         return marked != nil

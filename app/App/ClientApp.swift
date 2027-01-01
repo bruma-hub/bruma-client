@@ -154,7 +154,10 @@ private struct LiveStatusPanel: View {
                 AppPresence.live.show { openWindow(id: "sync-status") }
             },
             openSettings: { account in
-                if let account { selection.account = account }
+                if let account {
+                    selection.account = account
+                    selection.pane = .accounts
+                }
                 AppPresence.live.show { openSettings() }
             },
             reportProblem: {
@@ -273,7 +276,11 @@ extension AccountServices {
             ),
             ignoredPatterns: EngineConnection.bundledIgnorePatterns,
             server: { ServerAPI(server: $0, loginName: $1, password: $2, http: http) },
-            engine: { EngineConnection(domain: $0, receiver: EngineReceiver(events: $1)) }
+            engine: { EngineConnection(domain: $0, receiver: EngineReceiver(events: $1)) },
+            savedDeletionWarning: {
+                (UserDefaults.standard.object(forKey: "deletionWarning") as? Int).flatMap(DeletionWarning.init) ?? .standard
+            },
+            saveDeletionWarning: { UserDefaults.standard.set($0.rawValue, forKey: "deletionWarning") }
         )
     }
 }

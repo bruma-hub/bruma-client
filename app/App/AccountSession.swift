@@ -28,6 +28,8 @@ struct AccountServices {
     let engine: @MainActor (_ domain: NSFileProviderDomain, _ events: any EngineEvents) -> any EngineLink
     var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     var sleepBetweenServerChecks: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    var savedDeletionWarning: () -> DeletionWarning = { .standard }
+    var saveDeletionWarning: (DeletionWarning) -> Void = { _ in }
 
     // Off the main actor: the Keychain can wait for the user to unlock it.
     @concurrent static func offMainActor<Value: Sendable>(
@@ -387,7 +389,14 @@ struct AccountServices {
         forgetUncountedItems()
     }
 
+    /// Without a connection the engine gets the limit when the account is next sent to it.
+    func sendDeletionWarning() {
+        engine?.warnBeforeDeleting(services.savedDeletionWarning())
+    }
+
     private func sendAccount(to engine: any EngineLink) async throws {
+        // Before the account, so that the first folders carry it; also without a password.
+        engine.warnBeforeDeleting(services.savedDeletionWarning())
         let password = try await savedPassword()
         try Task.checkCancellation()
         guard let password else {

@@ -62,6 +62,13 @@
 - (void)setIgnoreList:(NSArray<NSString *> *)ignoreList;
 
 /**
+ * @brief Set the number of files above which macOS asks before a deletion, and save it for the next launch.
+ *
+ * The rules of the alert are in the extension's Info.plist. Zero asks before every deletion.
+ */
+- (void)setDeletionWarningLimit:(NSInteger)limit NS_SWIFT_NAME(setDeletionWarningLimit(_:));
+
+/**
  * @brief Process numeric WebDAV file IDs received from notify-push.
  *
  * An empty array represents a legacy notification without file IDs and must trigger a refresh.

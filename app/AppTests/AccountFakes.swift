@@ -370,6 +370,16 @@ final class FakeServers: Sendable {
     }
 }
 
+/// What the app saved, shared with the closures of its services.
+final class SavedDeletionWarning: Sendable {
+    private let saved = Mutex(DeletionWarning.standard)
+
+    var value: DeletionWarning {
+        get { saved.withLock { $0 } }
+        set { saved.withLock { $0 = newValue } }
+    }
+}
+
 @MainActor final class FakeEngine: EngineLink {
     enum Setup {
         case answer(AccountSetupError.Code?)
@@ -395,6 +405,14 @@ final class FakeServers: Sendable {
     private(set) var isLinked = false
     private(set) var connects = 0
     private(set) var configured: [EngineCredentials] = []
+    private(set) var warnings: [DeletionWarning] = []
+    /// What the engine had been told when the account was first sent.
+    private(set) var warningsBeforeConfiguring: [DeletionWarning] = []
+
+    func warnBeforeDeleting(_ warning: DeletionWarning) {
+        guard isLinked else { return }
+        warnings.append(warning)
+    }
 
     init(journal: Journal) { self.journal = journal }
 
@@ -411,6 +429,7 @@ final class FakeServers: Sendable {
     func configure(_ credentials: EngineCredentials, ignoring _: [String]) async throws {
         guard isLinked else { throw EngineError.notConnected }
         journal.note("configure")
+        if configured.isEmpty { warningsBeforeConfiguring = warnings }
         configured.append(credentials)
         await whileConfiguring?()
         switch setup {
@@ -729,6 +748,7 @@ final class FakeServers: Sendable {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    let warning = SavedDeletionWarning()
     var fileURL: URL { directory.appending(path: "Accounts.json") }
     var store: AccountStore { AccountStore(fileURL: fileURL) }
     var accountsToRevoke: AccountStore { AccountStore(fileURL: directory.appending(path: "AccountsToRevoke.json")) }
@@ -754,7 +774,9 @@ final class FakeServers: Sendable {
                 return engine
             },
             sleep: { [clock] in await clock.sleep($0) },
-            sleepBetweenServerChecks: { [checkClock] in await checkClock.sleep($0) }
+            sleepBetweenServerChecks: { [checkClock] in await checkClock.sleep($0) },
+            savedDeletionWarning: { [warning] in warning.value },
+            saveDeletionWarning: { [warning] in warning.value = $0 }
         )
     }
 

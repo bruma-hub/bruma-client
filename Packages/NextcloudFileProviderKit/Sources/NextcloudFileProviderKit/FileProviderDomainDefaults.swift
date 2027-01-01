@@ -37,6 +37,8 @@ public struct FileProviderDomainDefaults {
         case acceptedImportRequest
         case mayHaveLostCancelledDeletions
         case givenBackItems
+        case deletionWarningLimit
+        case reportedDeletionWarningLimit
     }
 
     ///
@@ -248,6 +250,21 @@ public struct FileProviderDomainDefaults {
     func noteGivenBack(_ item: String) {
         guard mayHaveLostCancelledDeletions else { return }
         update { $0[ConfigKey.givenBackItems.rawValue] = ($0[ConfigKey.givenBackItems.rawValue] as? [String] ?? []) + [item] }
+    }
+
+    /// A limit no deletion exceeds.
+    static let neverWarnsLimit = 1_000_000_000
+
+    /// The system asks before a deletion of more files than this. The value until the app sends one is the app's default.
+    var deletionWarningLimit: Int {
+        get { min(max(internalConfig[ConfigKey.deletionWarningLimit.rawValue] as? Int ?? 100, 0), Self.neverWarnsLimit) }
+        nonmutating set { update { $0[ConfigKey.deletionWarningLimit.rawValue] = newValue } }
+    }
+
+    /// The limit with which the folders were last reported. Nil if never.
+    var reportedDeletionWarningLimit: Int? {
+        get { internalConfig[ConfigKey.reportedDeletionWarningLimit.rawValue] as? Int }
+        nonmutating set { update { $0[ConfigKey.reportedDeletionWarningLimit.rawValue] = newValue } }
     }
 
     /// Whether macOS was told again of the items without the right to delete them.

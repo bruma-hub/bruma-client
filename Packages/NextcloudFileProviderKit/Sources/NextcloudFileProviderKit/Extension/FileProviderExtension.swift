@@ -129,7 +129,10 @@ import OSLog
     /// For callers outside ``setupLock``.
     var ncKitAccount: String? { setupLock.withLock { ncAccount?.ncKitAccount } }
     var dbManager: FilesDatabaseManager? {
-        didSet { failureLog.setDatabase(dbManager) }
+        didSet {
+            failureLog.setDatabase(dbManager)
+            refreshFolderCountsWhenTheyChange()
+        }
     }
 
     var ignoredFiles: IgnoredFilesMatcher?
@@ -1777,6 +1780,8 @@ import OSLog
     }
 
     func resumeRequestsAfterAccountSetup() {
+        // Also for a limit which arrived while there was no database.
+        handOverTopFoldersAgain()
         signalEnumeratorAfterAccountSetup()
         requestImportIfNeeded()
         Task { await requestEditsLeftWaiting() }

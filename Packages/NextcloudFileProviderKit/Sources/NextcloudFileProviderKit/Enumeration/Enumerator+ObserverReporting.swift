@@ -222,6 +222,7 @@ extension Enumerator {
 
                     if !updatedItems.isEmpty {
                         observer.didUpdate(updatedItems)
+                        dbManager.folderCountsChanged(byUnmarkedFilesIn: updatedItems.map(\.metadata))
                     }
                     dbManager.forgetSetAside(updatedItems.map(\.itemIdentifier.rawValue))
 

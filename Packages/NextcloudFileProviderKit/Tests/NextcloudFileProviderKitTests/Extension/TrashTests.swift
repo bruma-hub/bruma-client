@@ -63,6 +63,12 @@ private extension UnknownItemFixture {
         }
     }
 
+    /// Reads the file once the change which asked for it has ended, as a download is refused until then.
+    @discardableResult func read(_ identifier: NSFileProviderItemIdentifier) async -> (any Error)? {
+        #expect(await (try? waitForCondition { !manager.transfers.hasActiveItemModification(ocId: identifier.rawValue) }) == true)
+        return await download(identifier.rawValue).error
+    }
+
     func list(_ path: String) async throws {
         let listing = await Enumerator.readServerUrl(
             server.account.davFilesUrl + path, account: server.account, remoteInterface: server.kit, dbManager: manager, log: FileProviderLogMock()
@@ -199,7 +205,7 @@ private extension UnknownItemFixture {
     /// The item is put back into a folder, and neither the server nor this Mac has its contents.
     func loseOnPuttingBack(_ identifier: String, _ name: String, in parent: NSFileProviderItemIdentifier, version: String = "v1") async throws {
         provider.requestContents = { _ in throw CocoaError(.ubiquitousFileUnavailable) }
-        provider.readContents = { [self] identifier in _ = await download(identifier.rawValue) }
+        provider.readContents = { [self] identifier in await read(identifier) }
         for _ in 1 ... 2 {
             try #require(await putBack(identifier, name, in: parent, version: version).error != nil)
             try await waitForContentsReads()
@@ -1287,7 +1293,7 @@ extension BlockSyncTests {
         fixture.provider.requestItem = { _, _ in }
         fixture.provider.readContents = { identifier in
             read.withLock { $0.append(identifier.rawValue) }
-            _ = await fixture.download(identifier.rawValue)
+            await fixture.read(identifier)
         }
         let parent = trashed == folderID ? try #require(await fixture.putBack(folderID, "Folder", in: .rootContainer, contentType: .folder).identifier) : folderID
         func putBack() async -> (any Error)? { await fixture.putBack(reportID, "Report.txt", in: .init(parent)).error }
@@ -1310,15 +1316,20 @@ extension BlockSyncTests {
     @Test func aFileIsNotSaidToHaveNoContentsWhileItIsBeingRead() async throws {
         let fixture = try await UnknownItemFixture.withEmptiedTrash(reportID)
         defer { fixture.finish() }
+        let (downloaded, didDownload) = AsyncStream<Void>.makeStream()
         let (mayEnd, end) = AsyncStream<Void>.makeStream()
         fixture.provider.requestContents = { _ in throw CocoaError(.ubiquitousFileUnavailable) }
         fixture.provider.readContents = { identifier in
-            _ = await fixture.download(identifier.rawValue)
+            #expect(await (fixture.read(identifier) as? NSFileProviderError)?.code == .noSuchItem)
+            didDownload.finish()
             for await _ in mayEnd {}
         }
         func putBack() async -> (any Error)? { await fixture.putBack(reportID, "Report.txt", in: .init(folderID)).error }
 
-        for _ in 1 ... 3 {
+        #expect(await (putBack() as? CocoaError)?.code == .fileWriteUnknown)
+        // The server has said that it lacks the file, and the read goes on.
+        for await _ in downloaded {}
+        for _ in 1 ... 2 {
             #expect(await (putBack() as? CocoaError)?.code == .fileWriteUnknown)
         }
         #expect(try fixture.manager.openFailures().failures.filter { $0.operation == .modify }.map(\.kind) == [.temporary])
@@ -1339,8 +1350,9 @@ extension BlockSyncTests {
         fixture.provider.readContents = { identifier in
             reads.withLock { $0 += 1 }
             guard asksServer else { return }
+            #expect(await (try? waitForCondition { !fixture.manager.transfers.hasActiveItemModification(ocId: identifier.rawValue) }) == true)
             fixture.server.answer { _ in DAVServerMock.davError(503, "ServiceUnavailable") }
-            _ = await fixture.download(identifier.rawValue)
+            await fixture.read(identifier)
             fixture.server.answer(with: nil)
         }
 
@@ -1388,7 +1400,7 @@ extension BlockSyncTests {
         let fixture = try await UnknownItemFixture.withEmptiedTrash(reportID)
         defer { fixture.finish() }
         fixture.provider.requestContents = { _ in throw CocoaError(.ubiquitousFileUnavailable) }
-        fixture.provider.readContents = { identifier in _ = await fixture.download(identifier.rawValue) }
+        fixture.provider.readContents = { identifier in await fixture.read(identifier) }
         for _ in 1 ... 2 {
             #expect(await fixture.putBack(reportID, "Report.txt", in: .init(folderID)).error != nil)
             try await fixture.waitForContentsReads()

@@ -23,5 +23,8 @@ extension FileProviderExtension {
 
         // shortcut: a failed mark is only logged, as the action already succeeded; it costs one redundant report, or one missed correction of an older page until the row is next written. Upgrade if replies must fail with the mark.
         dbManager?.markReported([item.metadata], answersOnlyDates: changedFields?.isSubset(of: [.lastUsedDate, .contentModificationDate]) == true)
+        if changedFields?.contains(.parentItemIdentifier) == true {
+            dbManager?.folderCountsChanged(byMoving: item.metadata)
+        }
     }
 }

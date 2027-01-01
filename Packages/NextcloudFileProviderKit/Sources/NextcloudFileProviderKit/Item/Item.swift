@@ -137,6 +137,9 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
         // descendant change.
         if metadata.directory {
             metadataVersionString += "|\(dbManager.hasEvictableDescendantFile(directoryMetadata: metadata))"
+            // The deletion alert reads both from `userInfo`.
+            let warning = deletionWarning
+            metadataVersionString += "|\(warning.limit)|\(warning.fileCount ?? 0)"
         }
 
         let contentVersion = metadata.fileProviderContentVersion ?? metadata.etag
@@ -311,6 +314,14 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
         ]
     }
 
+    /// What the rules of the deletion alert read from a folder. One file above the limit decides, so no more are counted.
+    private var deletionWarning: (limit: Int, fileCount: Int?) {
+        let limit = dbManager.domainDefaults.deletionWarningLimit
+        // Nothing is compared at Never, and the top-level folders cannot be deleted.
+        let isCounted = limit < FileProviderDomainDefaults.neverWarnsLimit && ![.rootContainer, .trashContainer].contains(itemIdentifier)
+        return (limit, isCounted ? dbManager.knownFileCount(below: metadata, atMost: limit + 1) : nil)
+    }
+
     public var userInfo: [AnyHashable: Any]? {
         var userInfoDict = [AnyHashable: Any]()
         userInfoDict["allowsRemoteActions"] = metadata.allowsRemoteActions
@@ -351,6 +362,12 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
         if metadata.directory {
             userInfoDict["displayEvict"] = false
             userInfoDict["displayEvictDescendants"] = dbManager.hasEvictableDescendantFile(directoryMetadata: metadata) && notPinned
+            // Every folder carries the limit: macOS refreshes inherited values only one level below a changed item.
+            let warning = deletionWarning
+            userInfoDict["deletionThreshold.inherited"] = warning.limit
+            if let fileCount = warning.fileCount {
+                userInfoDict["fileCount"] = fileCount
+            }
         } else {
             userInfoDict["displayEvict"] = metadata.downloaded && notPinned && !metadata.isPendingConflictCopy
             userInfoDict["displayEvictDescendants"] = false

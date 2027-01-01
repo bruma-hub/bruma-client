@@ -485,10 +485,13 @@ extension DatabaseTestSuites {
         @Test func listingTheKeptFolderAgainDoesNotBringALeftOutOneBack() async throws {
             try await keepAndLeaveOutSub()
 
-            try manager.beginKeeping(stored("pin"))
+            // Recorded to be listed as after a repair. `beginKeeping` would be the user choosing the folder again.
+            try await manager.database.writer.write { try $0.execute(sql: "INSERT INTO unlistedKeptFolder (ocId) VALUES ('pin')") }
+            let reads = server.readOperationCount
             await listing().listDueFolders()
             _ = try manager.keepKnownDescendants(of: pin)
 
+            #expect(server.readOperationCount == reads + 1)
             #expect(isLeftOut("sub") && !isKept("b"))
         }
 

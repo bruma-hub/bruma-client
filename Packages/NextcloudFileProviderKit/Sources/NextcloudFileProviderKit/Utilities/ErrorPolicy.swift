@@ -100,8 +100,7 @@ enum ErrorPolicy {
             case 403: .needsAction(.askForPermission)
             case 405: .nameTaken
             case 507: .needsAction(.freeQuota)
-            case NKError.errorChunkNoEnoughMemory.errorCode: .transient(.diskFull)
-            default: .transient(.other)
+            default: .transient(error.kind == .localStorageFull ? .diskFull : .other)
         }
     }
 

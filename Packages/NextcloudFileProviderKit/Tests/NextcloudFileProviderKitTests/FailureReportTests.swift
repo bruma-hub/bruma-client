@@ -119,6 +119,23 @@ struct FailureReportTests {
         #expect(try await (editFile().1 as? NSFileProviderError)?.code == expected)
     }
 
+    /// NextcloudKit refuses before it cuts the chunks or while it writes them, and the system while a folder is made.
+    @Test(arguments: [
+        NKError.errorChunkNoEnoughMemory,
+        NKError(errorCode: -3, errorDescription: "There is not enough available disk space to proceed.", kind: .localStorageFull),
+        NKError(error: CocoaError(.fileWriteOutOfSpace))
+    ])
+    func aFullDiskOfThisMacIsToldAsSuch(error: NKError) {
+        #expect((ErrorPolicy.error(for: .server(error)) as? CocoaError)?.code == .fileWriteOutOfSpace)
+    }
+
+    @Test(arguments: [-2, -3, -4], [(Int64(0), true), (1_999_999, true), (2_000_000, false), (nil, false)] as [(Int64?, Bool)])
+    func aChunkWhichCouldNotBeWrittenMeansAFullDiskOnlyWithoutRoom(code: Int, free: (bytes: Int64?, isFull: Bool)) {
+        let thrown = NKError(errorCode: code, errorDescription: "Failed", kind: code == -3 ? .localStorageFull : nil)
+        let answer = ErrorPolicy.error(for: .server(chunkWriteFailure(thrown, freeBytes: free.bytes))) as? CocoaError
+        #expect(answer?.code == (free.isFull ? .fileWriteOutOfSpace : .fileWriteUnknown))
+    }
+
     @Test func aFullServerIsReportedBeforeUploading() async throws {
         root.quotaAvailableBytes = 1
         #expect(try await (createFile().1 as? NSFileProviderError)?.code == .insufficientQuota)

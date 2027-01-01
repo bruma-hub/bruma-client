@@ -326,6 +326,10 @@ final class ServerAccess: RemoteInterface {
 
     func setDelegate(_ delegate: NextcloudKitDelegate) { server.setDelegate(delegate) }
 
+    func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {
+        server.removeLocalChunk(remoteChunkStoreFolderName: remoteChunkStoreFolderName, fileName: fileName)
+    }
+
     func removeLocalChunks(remoteChunkStoreFolderName: String) throws {
         try server.removeLocalChunks(remoteChunkStoreFolderName: remoteChunkStoreFolderName)
     }

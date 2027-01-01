@@ -23,6 +23,14 @@ func chunkedUploadRemotePathComponents(from remotePath: String) -> (serverUrl: S
     )
 }
 
+/// A failed chunk is taken for a full disk only if this Mac has almost no room.
+func chunkWriteFailure(_ error: NKError, freeBytes: Int64?) -> NKError {
+    guard [-2, -3, -4].contains(error.errorCode) else { return error }
+    // Less than two of the buffers in which a chunk is written.
+    let isFull = freeBytes.map { $0 < 2_000_000 } ?? false
+    return NKError(errorCode: error.errorCode, errorDescription: error.errorDescription, kind: isFull ? .localStorageFull : .unknown)
+}
+
 extension NextcloudKit: RemoteInterface {
     public func setDelegate(_ delegate: any NextcloudKitDelegate) {
         setup(delegate: delegate)
@@ -210,7 +218,7 @@ extension NextcloudKit: RemoteInterface {
                 Could not create temporary directory for chunked files: \(error)
                 """
             )
-            return ("", nil, nil, .other(.urlError))
+            return ("", nil, nil, .other(NKError(error: error)))
         }
 
         var directory = localUrl.deletingLastPathComponent().path
@@ -278,7 +286,9 @@ extension NextcloudKit: RemoteInterface {
             return (account, file, chunksOutputDirectoryUrl, nil)
         } catch is CancellationError {
             return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, .other(NKError(error: URLError(.cancelled))))
-        } catch let error as NKError {
+        } catch let thrown as NKError {
+            let freeBytes = (try? fm.attributesOfFileSystem(forPath: fileChunksOutputDirectory))?[.systemFreeSize] as? Int64
+            let error = chunkWriteFailure(thrown, freeBytes: freeBytes)
             if error == .errorChunkCreateFolder,
                let condition = uploadOptions.customHeader?["If"],
                !Task.isCancelled
@@ -321,6 +331,12 @@ extension NextcloudKit: RemoteInterface {
         } catch {
             return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, .other(.urlError))
         }
+    }
+
+    public func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {
+        let chunksDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
+        try? FileManager.default.removeItem(at: chunksDirectory.appendingPathComponent(fileName))
     }
 
     public func removeLocalChunks(remoteChunkStoreFolderName: String) throws {

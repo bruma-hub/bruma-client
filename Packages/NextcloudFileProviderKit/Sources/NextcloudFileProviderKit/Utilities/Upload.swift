@@ -572,6 +572,9 @@ private func performUpload(
     } else {
         chunkOptions = options
     }
+    // Recorded before the chunks are cut, so that the startup cleanup finds them.
+    dbManager.recordPendingChunkUploadCleanup(uploadId: chunkUploadId)
+
     let (_, file, chunksDirectory, failure) = await remoteInterface.chunkedUpload(
         localPath: localFilePath,
         remotePath: chunkDestination,
@@ -611,11 +614,17 @@ private func performUpload(
             uploadLogger.info(
                 "\(localFilePath) chunk \(chunk.fileName) done"
             )
-            if !dbManager.removeRemoteFileChunk(uploadId: chunkUploadId, fileName: chunk.fileName) {
+            let isForgotten = dbManager.removeRemoteFileChunk(uploadId: chunkUploadId, fileName: chunk.fileName)
+            if !isForgotten {
                 uploadLogger.error("Could not delete chunks in db, won't resume upload correctly if transfer stops.")
             }
 
             chunkUploadCompleteHandler(chunk)
+
+            // A chunk which is still recorded is read again when the upload resumes.
+            if isForgotten {
+                remoteInterface.removeLocalChunk(remoteChunkStoreFolderName: chunkUploadId, fileName: chunk.fileName)
+            }
         }
     )
 

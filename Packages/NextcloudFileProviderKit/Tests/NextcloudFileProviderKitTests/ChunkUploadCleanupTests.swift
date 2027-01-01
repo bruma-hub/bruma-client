@@ -223,6 +223,42 @@ final class ChunkUploadCleanupTests: NextcloudFileProviderKitTestCase {
         assertChunkCount(for: seeded.uploadIdentifier, equals: 1)
     }
 
+    func testStartupCleanupRemovesChunksCutBeforeTheyWereRecorded() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(repeating: 1, count: 8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let itemIdentifier = "ended-while-cutting-\(UUID().uuidString)"
+        let modificationDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let uploadIdentifier = chunkUploadIdentifier(forItemWithIdentifier: itemIdentifier, fileSize: 8, modificationDate: modificationDate)
+        let directory = remoteInterface.chunkUploadBaseDirectory.appendingPathComponent(uploadIdentifier, isDirectory: true)
+        temporaryChunkDirectories.append(directory)
+        let database = dbManager!
+        let remote = remoteInterface!
+        let logger = makeLogger()
+        remoteInterface.chunkPreparationHandler = {
+            // What the next start finds when the process ends after the first chunk was cut.
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? Data([1, 1, 1]).write(to: directory.appendingPathComponent("1"))
+            cleanupAbandonedChunkUploads(usingRemoteInterface: remote, dbManager: database, logger: logger)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        }
+
+        let result = await NextcloudFileProviderKit.upload(
+            fileLocatedAt: file.path,
+            toRemotePath: Self.account.davFilesUrl + "/file.txt",
+            usingRemoteInterface: remoteInterface,
+            withAccount: Self.account,
+            inChunksSized: 3,
+            forItemWithIdentifier: itemIdentifier,
+            dbManager: dbManager,
+            modificationDate: modificationDate,
+            log: FileProviderLogMock()
+        )
+
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(dbManager.pendingChunkUploadCleanupIdentifiers(), [])
+    }
+
     func testCompletedUploadCleanupIsRetriedFromDurableRecord() throws {
         let uploadIdentifier = "completed-upload-with-failed-cleanup"
         let directory = FileManager.default.temporaryDirectory

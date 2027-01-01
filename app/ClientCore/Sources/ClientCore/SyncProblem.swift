@@ -143,7 +143,7 @@ public enum SyncFailure: Sendable, CaseIterable {
             case .deletedOnServer: "This item was deleted on the server. Your changes are only on this Mac."
             case .nameTaken: "Another item on the server has the same name."
             case .missing: "This item or its folder is no longer on the server."
-            case .diskFull: "There is not enough free space on this Mac."
+            case .diskFull: "There is not enough free space on this Mac. Uploading a large file needs three times its size free."
             case .temporary: "This item could not be synced yet. macOS will try again."
         }
     }

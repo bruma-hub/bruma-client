@@ -79,6 +79,8 @@ public struct TestableRemoteInterface: RemoteInterface, @unchecked Sendable {
         ("", nil, nil, .other(.invalidResponseError))
     }
 
+    public func removeLocalChunk(remoteChunkStoreFolderName _: String, fileName _: String) {}
+
     public func removeLocalChunks(remoteChunkStoreFolderName _: String) throws {}
 
     public func move(

@@ -1238,6 +1238,12 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         )
     }
 
+    public func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {
+        let chunksDirectory = chunkUploadDirectories[remoteChunkStoreFolderName]
+            ?? chunkUploadBaseDirectory.appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
+        try? FileManager.default.removeItem(at: chunksDirectory.appendingPathComponent(fileName))
+    }
+
     public func removeLocalChunks(remoteChunkStoreFolderName: String) throws {
         if let removeLocalChunksError {
             throw removeLocalChunksError

@@ -45,13 +45,15 @@ struct AppModelTests {
     @Test func tellsTheEngineTheSavedWarningBeforeTheAccount() async throws {
         world.warning.value = .above10
         _ = try world.existingAccount()
+        // Made now, as a launch reads the warning which was saved before it.
+        let model = AppModel(services: world.services)
         await model.start()
         let session = try #require(model.sessions.first)
         #expect(await eventually { session.isConnected })
 
         #expect(model.deletionWarning == .above10)
         #expect(world.engine(of: session.id)?.warningsBeforeConfiguring == [.above10])
-        stopAll()
+        session.stop()
     }
 
     @Test func aChangedWarningIsSavedAndSentToEveryAccount() async throws {
@@ -449,12 +451,13 @@ struct AppModelTests {
         #expect(world.passwords.saved == [session.id: "secret"])
 
         world.servers.state.withLock { $0.revocationFailure = nil }
-        await world.clock.pass()
+        await world.clock.pass { world.passwords.saved.isEmpty }
         #expect(await eventually { world.passwords.saved.isEmpty })
         #expect(world.servers.revoked == ["secret"])
-        #expect(!world.clock.isWaitedFor)
         // The list is saved after the password is gone.
         #expect(await eventually { (try? world.accountsToRevoke.load().isEmpty) == true })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!world.clock.isWaitedFor)
     }
 
     @Test func aPasswordTheServerRefusesNeedsNoRevocation() async throws {
@@ -508,7 +511,7 @@ struct AppModelTests {
         await world.clock.pass()
         #expect(try Set(world.accountsToRevoke.load().map(\.id)) == [earlier.id, session.id])
         world.servers.state.withLock { $0.revocationFailure = nil }
-        await world.clock.pass()
+        await world.clock.pass { world.passwords.saved.isEmpty }
 
         #expect(await eventually { world.passwords.saved.isEmpty })
         #expect(Set(world.servers.revoked) == ["earlier", "secret"])
@@ -896,7 +899,7 @@ struct AppModelTests {
         #expect(world.passwords.saved == [session.id: "secret"])
 
         world.passwords.state.withLock { $0.refusesToRead = false }
-        await world.clock.pass()
+        await world.clock.pass { world.passwords.saved.isEmpty }
         #expect(await eventually { world.passwords.saved.isEmpty })
         #expect(world.servers.revoked == ["secret"])
     }

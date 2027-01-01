@@ -29,7 +29,8 @@ import Testing
 
     private func refuse(with error: ServerError = .unauthorized) async {
         world.servers.state.withLock { $0.checkFailure = error }
-        await world.checkClock.pass()
+        // A wipe ends the checks of its account.
+        await world.checkClock.pass { !waiting.isEmpty || world.passwords.saved.isEmpty }
     }
 
     private var waiting: [PendingWipe] { (try? world.wipes.load()) ?? [] }
@@ -113,7 +114,7 @@ import Testing
 
     @Test(arguments: [ServerError.unreachable, .unavailable, .unexpectedResponse(500), .insecureRedirect])
     func anythingButARefusalDoesNotEvenAsk(answer: ServerError) async throws {
-        _ = try await start()
+        let model = try await start()
         order()
 
         await refuse(with: answer)
@@ -121,6 +122,7 @@ import Testing
 
         #expect(world.servers.state.withLock { $0.wipeChecks } == 0)
         #expect(removals.isEmpty)
+        #expect(model.sessions.count == 1)
     }
 
     @Test func nothingIsRemovedWhileTheOrderCannotBeSaved() async throws {
@@ -174,7 +176,7 @@ import Testing
 
         world.servers.state.withLock { $0.wipeReportFailure = nil }
         // A pause of the stopped session can still be ending, so one pass is not sure to reach the retry.
-        for _ in 0 ..< 5 where !waiting.isEmpty { await world.wipeClock.pass() }
+        for _ in 0 ..< 5 where !waiting.isEmpty { await world.wipeClock.pass { waiting.isEmpty } }
 
         #expect(await eventually { waiting.isEmpty })
         #expect(world.passwords.saved.isEmpty)
@@ -188,7 +190,7 @@ import Testing
         order()
         world.servers.state.withLock { $0.userFailure = .unauthorized }
 
-        await world.wipeClock.pass()
+        await world.wipeClock.pass { model.sessions.isEmpty }
 
         #expect(await eventually { model.sessions.isEmpty && waiting.isEmpty })
     }
@@ -260,7 +262,7 @@ import Testing
         #expect(await eventually { !waiting.isEmpty && world.wipeClock.pauses.count > 1 })
         #expect(removals.isEmpty)
 
-        for _ in 0 ..< 5 where !waiting.isEmpty { await world.wipeClock.pass() }
+        for _ in 0 ..< 5 where !waiting.isEmpty { await world.wipeClock.pass { waiting.isEmpty } }
 
         #expect(await eventually { waiting.isEmpty })
         #expect(removals == ["erase folder", "delete support files"])
@@ -344,7 +346,7 @@ import Testing
 
         let removing = Task { await removal.remove(session, with: user.actions) }
         #expect(await eventually { removal.asking == session.id })
-        await world.questionClock.pass()
+        await world.questionClock.pass { removal.asking == nil }
         await removing.value
 
         #expect(user.asked == [
@@ -427,7 +429,8 @@ import Testing
         world.folders.state.withLock { $0.refusesToRemove = true }
         order()
         await refuse()
-        #expect(await eventually { !waiting.isEmpty })
+        // The first try has failed, so the order still waits.
+        #expect(await eventually { !model.preservedFiles.isEmpty })
 
         model.chooseKeepsChangesOnWipe(false)
         world.folders.state.withLock { $0.refusesToRemove = false }
@@ -440,11 +443,13 @@ import Testing
     }
 
     @Test func anOrderLostWithItsListIsAskedForAgain() async throws {
-        _ = try await start()
+        // Kept, as a model which is gone hears no order.
+        let model = try await start()
         world.folders.state.withLock { $0.refusesToRemove = true }
         order()
         await refuse()
-        #expect(await eventually { !waiting.isEmpty })
+        #expect(await eventually { !model.preservedFiles.isEmpty })
+        #expect(waiting.count == 1)
         #expect(try world.store.load().count == 1)
 
         try Data("damaged".utf8).write(to: world.wipesURL)
@@ -468,7 +473,7 @@ import Testing
         #expect(await eventually { model.preservedFiles.contains { $0.id == id } })
 
         try FileManager.default.removeItem(at: world.wipesURL)
-        for _ in 0 ..< 5 where !model.sessions.isEmpty { await world.checkClock.pass() }
+        for _ in 0 ..< 5 where !model.sessions.isEmpty { await world.checkClock.pass { model.sessions.isEmpty } }
 
         #expect(await eventually { waiting.isEmpty && !model.wipeNotices.isEmpty })
         #expect(!model.preservedFiles.contains { $0.id == id })
@@ -483,7 +488,7 @@ import Testing
         #expect(await eventually { !waiting.isEmpty && world.wipeClock.pauses.count > 1 })
 
         world.folders.set(id, enabled: false)
-        for _ in 0 ..< 5 where !waiting.isEmpty { await world.wipeClock.pass() }
+        for _ in 0 ..< 5 where !waiting.isEmpty { await world.wipeClock.pass { waiting.isEmpty } }
 
         #expect(await eventually { waiting.isEmpty })
         #expect(!world.journal.entries.contains("report wipe"))

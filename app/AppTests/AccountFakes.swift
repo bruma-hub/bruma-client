@@ -748,12 +748,13 @@ final class SavedDeletionWarning: Sendable {
     }
 
     /// Ends the current pause and waits until the next one begins.
-    func pass() async {
+    /// Where that work can end for good, `isDone` says so, as no further pause would come.
+    func pass(unless isDone: () -> Bool = { false }) async {
         await settle()
         let ended = sleepers
         sleepers = [:]
         ended.values.forEach { $0.resume() }
-        await settle()
+        _ = await eventually { self.isWaitedFor || isDone() }
     }
 
     /// Waits until everything rests in a pause.

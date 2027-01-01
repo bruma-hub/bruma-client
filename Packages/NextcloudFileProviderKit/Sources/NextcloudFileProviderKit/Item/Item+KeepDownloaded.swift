@@ -18,13 +18,19 @@ public extension Item {
     /// ("pin the whole subtree") match reality regardless of prior browsing.
     ///
     /// When disabling, no server round-trip is needed: the flag is cleared on
-    /// every descendant the database already knows about.
+    /// every descendant the database already knows about. Below a kept folder
+    /// the item is also recorded as left out, which the folder does not undo.
     ///
     /// For every file descendant (including the item itself if it is a file),
     /// `requestDownloadForItem` is issued when the payload is not yet local, so
     /// content is pulled down immediately and automatically rather than lazily.
     ///
-    func set(keepDownloaded: Bool, domain: NSFileProviderDomain) async throws {
+    /// - Parameters:
+    ///   - progress: Counts the folders listed and the items macOS is told about. Its total grows as folders are found.
+    ///   - didBegin: Called once a folder is recorded as kept, before it is listed.
+    /// - Throws: `CancellationError` if the task is canceled while enabling. What was kept and left out is then as before.
+    ///
+    func set(keepDownloaded: Bool, domain: NSFileProviderDomain, progress: Progress? = nil, didBegin: @Sendable () -> Void = {}) async throws {
         guard let manager = NSFileProviderManager(for: domain) else {
             if #available(macOS 14.1, *) {
                 throw NSFileProviderError(.providerDomainNotFound)
@@ -34,58 +40,74 @@ public extension Item {
             }
         }
 
-        var outcome: FragmentationOutcome?
-        // Listing a directory first finds the items never enumerated here. Every change of the
-        // database is made before the first signal, so that an unpin takes effect at once.
-        if !keepDownloaded {
-            outcome = try dbManager.stopKeeping(metadata)
-        } else if metadata.directory {
-            try await KeptFolderListing(account: account, remoteInterface: remoteInterface, dbManager: dbManager, domain: domain, log: logger.log).keep(metadata)
-        } else {
-            _ = try dbManager.set(keepDownloaded: true, for: metadata)
+        // Every change of the database is made before the first signal, so that an unpin takes effect at once.
+        guard keepDownloaded else {
+            try dbManager.stopKeeping(metadata)
+            let descendants = metadata.directory ? dbManager.childItems(directoryMetadata: metadata) : []
+            try await signalKeepDownloaded(keepDownloaded: false, identifier: itemIdentifier, isDirectory: metadata.directory, isDownloaded: isDownloaded, manager: manager)
+            for child in descendants {
+                await signalDescendant(child, keepDownloaded: false, manager: manager)
+            }
+            return
         }
 
-        var descendants = [SendableItemMetadata]()
-        if metadata.directory {
-            if keepDownloaded {
+        let keep = try dbManager.beginKeep(of: metadata)
+        defer { dbManager.endKeep(keep) }
+        var isRecorded = false
+        do {
+            var folders = 0
+            var descendants = [SendableItemMetadata]()
+            if metadata.directory {
+                // Listing a directory first finds the items never enumerated here.
+                try await KeptFolderListing(account: account, remoteInterface: remoteInterface, dbManager: dbManager, domain: domain, log: logger.log).keep(metadata, didBegin: {
+                    // The badge and "Allow Automatic Removal", which stops this, show at once.
+                    try? await manager.requestModification(of: [.lastUsedDate], forItemWithIdentifier: itemIdentifier)
+                    didBegin()
+                }, report: { listed, found in
+                    folders = found
+                    progress?.totalUnitCount = Int64(found + 1)
+                    progress?.completedUnitCount = Int64(listed)
+                })
                 descendants = try dbManager.keepKnownDescendants(of: metadata)
                 // The user unpinned it while it was listed, and that signalled its state.
                 guard dbManager.itemMetadata(ocId: metadata.ocId)?.keepDownloaded == true else { return }
             } else {
-                descendants = dbManager.childItems(directoryMetadata: metadata)
+                try dbManager.chooseToKeep(metadata)
             }
-        }
+            isRecorded = true
 
-        try await signalKeepDownloaded(keepDownloaded: keepDownloaded, identifier: itemIdentifier, isDirectory: metadata.directory, isDownloaded: isDownloaded, manager: manager)
-
-        // Items beside the path of an unpinned one are pinned themselves now, and its ancestors
-        // no longer are.
-        if let outcome {
-            await signalFragmentation(outcome, manager: manager)
-        }
-
-        for child in descendants {
-            do {
-                try await signalKeepDownloaded(
-                    keepDownloaded: keepDownloaded,
-                    identifier: NSFileProviderItemIdentifier(child.ocId),
-                    isDirectory: child.directory,
-                    isDownloaded: child.downloaded,
-                    manager: manager
-                )
-            } catch let error as NSFileProviderError where error.code == .noSuchItem {
-                // Expected, because the framework's item store only knows what enumeration
-                // handed it and the flag in the database applies when it first enumerates the item.
-                logger.debug(
-                    "Framework does not know this descendant yet; its pin applies when the item is first enumerated.",
-                    [.item: child.ocId, .name: child.fileName]
-                )
-            } catch {
-                logger.error(
-                    "Could not signal keep-downloaded change to framework for descendant.",
-                    [.item: child.ocId, .name: child.fileName, .error: error]
-                )
+            progress?.totalUnitCount = Int64(folders + descendants.count + 1)
+            try Task.checkCancellation()
+            try await signalKeepDownloaded(keepDownloaded: true, identifier: itemIdentifier, isDirectory: metadata.directory, isDownloaded: isDownloaded, manager: manager)
+            progress?.completedUnitCount = Int64(folders + 1)
+            for child in descendants {
+                try Task.checkCancellation()
+                await signalDescendant(child, keepDownloaded: true, manager: manager)
+                progress?.completedUnitCount += 1
             }
+        } catch {
+            let isCanceled = Task.isCancelled
+            if isCanceled || !isRecorded {
+                try dbManager.cancelKeep(keep)
+            }
+            guard isCanceled else { throw error }
+            // The rows changed again, which the working set delivers. The item itself is asked for at once, also when a folder above keeps it.
+            let isStillKept = dbManager.itemMetadata(ocId: metadata.ocId)?.keepDownloaded == true
+            try? await signalKeepDownloaded(keepDownloaded: isStillKept, identifier: itemIdentifier, isDirectory: metadata.directory, isDownloaded: isDownloaded, manager: manager)
+            try? await manager.signalEnumerator(for: .workingSet)
+            throw CancellationError()
+        }
+    }
+
+    private func signalDescendant(_ child: SendableItemMetadata, keepDownloaded: Bool, manager: NSFileProviderManager) async {
+        do {
+            try await signalKeepDownloaded(keepDownloaded: keepDownloaded, identifier: NSFileProviderItemIdentifier(child.ocId), isDirectory: child.directory, isDownloaded: child.downloaded, manager: manager)
+        } catch let error as NSFileProviderError where error.code == .noSuchItem {
+            // Expected, because the framework's item store only knows what enumeration
+            // handed it and the flag in the database applies when it first enumerates the item.
+            logger.debug("Framework does not know this descendant yet; its pin applies when the item is first enumerated.", [.item: child.ocId, .name: child.fileName])
+        } catch {
+            logger.error("Could not signal keep-downloaded change to framework for descendant.", [.item: child.ocId, .name: child.fileName, .error: error])
         }
     }
 
@@ -106,57 +128,5 @@ public extension Item {
         } else {
             try await manager.requestModification(of: [.lastUsedDate], forItemWithIdentifier: identifier)
         }
-    }
-
-    ///
-    /// Tell the framework what cutting the pins above this item changed.
-    ///
-    /// The framework refuses `evictItem` on items whose effective content policy is
-    /// `.downloadEagerlyAndKeepDownloaded`, and that policy inherits down the tree, so unpinning a
-    /// deep item takes its ancestors out of the pin and pins the items beside the path.
-    ///
-    private func signalFragmentation(_ outcome: FragmentationOutcome, manager: NSFileProviderManager) async {
-        // Cousins newly transitioned from `.inherited` (under a strict-pinned
-        // ancestor) to an explicit pin must be told to the framework so it
-        // refreshes their `contentPolicy` to `.downloadEagerlyAndKeepDownloaded`
-        // — otherwise the unpin of the path ancestors would silently take
-        // them down with the path.
-        for cousin in outcome.newlyPinnedCousins {
-            do {
-                try await signalKeepDownloaded(keepDownloaded: true, identifier: NSFileProviderItemIdentifier(cousin.ocId), isDirectory: cousin.directory, isDownloaded: cousin.downloaded, manager: manager)
-            } catch {
-                logger.error("Could not signal newly-pinned cousin during unpin-path fragmentation.", [.item: cousin.ocId, .name: cousin.fileName, .error: error])
-            }
-        }
-
-        // Apply ancestor flips top-down (pin root first). Order does not affect
-        // correctness — each ancestor is independent — but matches the
-        // conceptual order of "cut from the top of the strict-pin chain
-        // downward".
-        for ancestor in outcome.unpinnedAncestors.reversed() {
-            do {
-                try await signalKeepDownloaded(keepDownloaded: false, identifier: NSFileProviderItemIdentifier(ancestor.ocId), isDirectory: ancestor.directory, isDownloaded: ancestor.downloaded, manager: manager)
-            } catch {
-                logger.error("Could not signal fragmented ancestor unpin to framework.", [.item: ancestor.ocId, .name: ancestor.fileName, .error: error])
-            }
-        }
-    }
-
-    ///
-    /// Outcome of a database-only fragmentation walk.
-    ///
-    /// `unpinnedAncestors` are listed bottom-up (immediate parent first, pin
-    /// root last) — the order in which the walk discovered them. Callers that
-    /// signal the framework should emit the unpin events top-down to mirror
-    /// the conceptual "cut from the top of the strict-pin chain downward".
-    ///
-    internal struct FragmentationOutcome {
-        let unpinnedAncestors: [SendableItemMetadata]
-        let newlyPinnedCousins: [SendableItemMetadata]
-    }
-
-    /// The database part of an unpin above this item alone, without signalling the framework.
-    internal func fragmentPathToRootInDatabase() throws -> FragmentationOutcome {
-        try dbManager.database.write(durability: .full) { try dbManager.fragmentPins(above: metadata, in: $0) }
     }
 }

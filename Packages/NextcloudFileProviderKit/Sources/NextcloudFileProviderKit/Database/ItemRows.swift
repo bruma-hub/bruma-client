@@ -139,7 +139,7 @@ struct ItemRows: Sendable {
         else { throw NKError.staleRemoteRead }
     }
 
-    /// `metadatas` with the pins their rows have. A trigger pins what is moved or stored into a kept folder, so what was built before the write is not what macOS is to be told.
+    /// `metadatas` with the pins their rows have. Triggers pin and release what is moved or stored, so what was built before the write is not what macOS is to be told.
     func withStoredPins(_ metadatas: [SendableItemMetadata], in db: Database) throws -> [SendableItemMetadata] {
         var pinned = Set<String>()
         for chunk in metadatas.filter({ !$0.keepDownloaded }).map(\.ocId).chunked(into: MetadataDatabase.inClauseChunkSize) {
@@ -147,10 +147,15 @@ struct ItemRows: Sendable {
             let request = ItemMetadataRecord.filter(chunk.contains(ItemMetadataRecord.Columns.ocId)).filter(sql: "+keepDownloaded")
             try pinned.formUnion(request.select(ItemMetadataRecord.Columns.ocId, as: String.self).fetchAll(db))
         }
-        guard !pinned.isEmpty else { return metadatas }
+        var leftOut = Set<String>()
+        for chunk in metadatas.map(\.ocId).chunked(into: MetadataDatabase.inClauseChunkSize) {
+            let request = ItemMetadataRecord.filter(chunk.contains(ItemMetadataRecord.Columns.ocId)).filter(sql: "+keepChoice IN (1, 2)")
+            try leftOut.formUnion(request.select(ItemMetadataRecord.Columns.ocId, as: String.self).fetchAll(db))
+        }
+        guard !pinned.isEmpty || !leftOut.isEmpty else { return metadatas }
         return metadatas.map { metadata in
             var metadata = metadata
-            metadata.keepDownloaded = metadata.keepDownloaded || pinned.contains(metadata.ocId)
+            metadata.keepDownloaded = !leftOut.contains(metadata.ocId) && (metadata.keepDownloaded || pinned.contains(metadata.ocId))
             return metadata
         }
     }

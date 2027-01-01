@@ -410,6 +410,88 @@ enum DatabaseSchema {
             try db.execute(sql: "UPDATE itemMetadata SET contentsOutdated = 1 WHERE downloaded AND ocId IN (SELECT itemIdentifier FROM openFailure WHERE operation = 4)")
         }
 
+        // Outside ``ItemMetadataRecord``, so that no writer of a row changes it: see ``KeepChoice``.
+        migrator.registerMigration("v11_keepChoices") { db in
+            try db.execute(sql: "ALTER TABLE itemMetadata ADD COLUMN keepChoice INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: "CREATE INDEX itemMetadata_keepChoice ON itemMetadata (normalizedServerUrl, normalizedFileName) WHERE keepChoice != 0")
+            // Serves the triggers which ask whether a folder above a row is left out.
+            try db.execute(sql: "CREATE INDEX itemMetadata_leftOutFolder ON itemMetadata (normalizedServerUrl || '/' || normalizedFileName) WHERE keepChoice != 0 AND directory")
+            // Serves the scan's question whether anything below a folder is on this Mac.
+            try db.execute(sql: "CREATE INDEX itemMetadata_materialised ON itemMetadata (normalizedServerUrl) WHERE ((directory = 1 AND visitedDirectory = 1) OR (directory = 0 AND downloaded = 1)) AND deleted = 0")
+            let hasKeptParent = """
+            (EXISTS (SELECT 1 FROM itemMetadata AS parent WHERE parent.keepDownloaded AND parent.directory AND NOT parent.deleted
+                AND parent.normalizedServerUrl || '/' || parent.normalizedFileName = NEW.normalizedServerUrl)
+            OR EXISTS (SELECT 1 FROM itemMetadata AS root WHERE root.ocId = 'NSFileProviderRootContainerItemIdentifier' AND root.keepDownloaded
+                AND root.normalizedServerUrl = NEW.normalizedServerUrl AND root.ocId != NEW.ocId))
+            """
+            // The folder directly above answers for most rows. Only if it does not, the left out folders with a shorter path are read.
+            func isBelowLeftOut(_ row: String) -> String {
+                let leftOutFolder = "SELECT 1 FROM itemMetadata AS folder WHERE folder.keepChoice != 0 AND folder.directory AND folder.keepChoice IN (1, 2) AND NOT folder.deleted"
+                let path = "folder.normalizedServerUrl || '/' || folder.normalizedFileName"
+                return """
+                (EXISTS (\(leftOutFolder) AND \(path) = \(row).normalizedServerUrl)
+                    OR EXISTS (\(leftOutFolder) AND \(path) < \(row).normalizedServerUrl AND substr(\(row).normalizedServerUrl, 1, length(\(path)) + 1) = \(path) || '/'))
+                """
+            }
+            try db.execute(sql: "DROP TRIGGER itemMetadata_movedIntoKept")
+            try db.execute(sql: """
+            CREATE TRIGGER itemMetadata_movedIntoKept AFTER UPDATE OF serverUrl, normalizedServerUrl ON itemMetadata
+            WHEN NEW.normalizedServerUrl IS NOT OLD.normalizedServerUrl AND NOT NEW.keepDownloaded AND NOT NEW.deleted AND NEW.keepChoice != 1 AND \(hasKeptParent)
+            BEGIN
+                UPDATE itemMetadata SET keepDownloaded = 1, keepChoice = 0 WHERE ocId = NEW.ocId;
+            END
+            """)
+            try db.execute(sql: "DROP TRIGGER itemMetadata_storedIntoKept")
+            try db.execute(sql: """
+            CREATE TRIGGER itemMetadata_storedIntoKept AFTER INSERT ON itemMetadata
+            WHEN NEW.directory AND NOT NEW.keepDownloaded AND NOT NEW.deleted AND NOT NEW.visitedDirectory AND NEW.keepChoice NOT IN (1, 2) AND \(hasKeptParent)
+            BEGIN
+                UPDATE itemMetadata SET keepDownloaded = 1 WHERE ocId = NEW.ocId;
+            END
+            """)
+            // What is kept and is moved into a left out folder is left out. Not what stays below one, or what the user chose to keep there.
+            try db.execute(sql: """
+            CREATE TRIGGER itemMetadata_movedIntoLeftOut AFTER UPDATE OF serverUrl, normalizedServerUrl ON itemMetadata
+            WHEN NEW.normalizedServerUrl IS NOT OLD.normalizedServerUrl AND NEW.keepDownloaded AND NOT NEW.deleted AND NEW.keepChoice != 3
+                AND NOT \(hasKeptParent) AND \(isBelowLeftOut("NEW"))
+            BEGIN
+                UPDATE itemMetadata SET keepDownloaded = 0, keepChoice = 2 WHERE ocId = NEW.ocId;
+            END
+            """)
+            // A row which is left out is never kept, whatever a writer read before it was left out.
+            try db.execute(sql: """
+            CREATE TRIGGER itemMetadata_staysLeftOut AFTER UPDATE OF keepDownloaded, keepChoice ON itemMetadata
+            WHEN NEW.keepDownloaded AND NEW.keepChoice IN (1, 2)
+            BEGIN
+                UPDATE itemMetadata SET keepDownloaded = 0 WHERE ocId = NEW.ocId;
+            END
+            """)
+            // A negative choice belongs to a row which another item replaced at its name. The choice was made for the name, so the new item takes it.
+            // A folder set aside under a holding name keeps it as well, in case it only moved.
+            try db.execute(sql: """
+            CREATE TRIGGER itemMetadata_choiceTakenOver AFTER INSERT ON itemMetadata
+            WHEN NOT NEW.deleted AND EXISTS (SELECT 1 FROM itemMetadata WHERE keepChoice != 0 AND keepChoice < 0
+                AND normalizedServerUrl = NEW.normalizedServerUrl AND ocId != NEW.ocId
+                AND normalizedFileName >= NEW.normalizedFileName AND normalizedFileName < NEW.normalizedFileName || char(2)
+                    AND (normalizedFileName = NEW.normalizedFileName OR normalizedFileName = NEW.normalizedFileName || char(1) || ocId))
+            BEGIN
+                UPDATE itemMetadata SET keepChoice = (SELECT -MIN(keepChoice) FROM itemMetadata WHERE keepChoice != 0 AND keepChoice < 0
+                    AND normalizedServerUrl = NEW.normalizedServerUrl AND ocId != NEW.ocId
+                    AND normalizedFileName >= NEW.normalizedFileName AND normalizedFileName < NEW.normalizedFileName || char(2)
+                    AND (normalizedFileName = NEW.normalizedFileName OR normalizedFileName = NEW.normalizedFileName || char(1) || ocId)) WHERE ocId = NEW.ocId;
+                UPDATE itemMetadata SET keepChoice = 0 WHERE keepChoice != 0 AND keepChoice < 0
+                    AND normalizedServerUrl = NEW.normalizedServerUrl AND normalizedFileName = NEW.normalizedFileName;
+            END
+            """)
+            try db.execute(sql: """
+            CREATE TRIGGER itemMetadata_choiceRevived AFTER UPDATE OF deleted ON itemMetadata
+            WHEN OLD.deleted AND NOT NEW.deleted AND NEW.keepChoice < 0
+            BEGIN
+                UPDATE itemMetadata SET keepChoice = -keepChoice WHERE ocId = NEW.ocId;
+            END
+            """)
+        }
+
         return migrator
     }
 }

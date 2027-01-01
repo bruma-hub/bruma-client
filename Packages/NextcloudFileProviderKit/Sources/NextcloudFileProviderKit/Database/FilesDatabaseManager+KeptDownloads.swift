@@ -17,19 +17,262 @@ struct KeptDownloadsStatus: Equatable, Sendable {
     var missingFiles: [String]
 }
 
+/// What the user chose for an item apart from what its folder says, stored in `itemMetadata.keepChoice`.
+enum KeepChoice: Int {
+    case asTheFolder = 0
+    /// Left out of a kept folder.
+    case leftOut = 1
+    /// Left out because it was kept and was moved into a left out folder. A move into a kept folder ends this.
+    case leftOutByMove = 2
+    /// Kept by choice inside a left out folder.
+    case keptWithin = 3
+}
+
+/// The pin and the choice of a row.
+struct KeepState: Sendable {
+    var isKept = false
+    var choice = KeepChoice.asTheFolder.rawValue
+}
+
+/// An "Always Keep Downloaded" which runs and can still be canceled.
+struct RunningKeep: Sendable {
+    let id = UUID()
+    let item: String
+    /// What was kept and left out at and below the item when it was chosen.
+    var before: [String: KeepState]
+    /// The items chosen or released since, which canceling this leaves as they are.
+    var later = Set<String>()
+}
+
 extension FilesDatabaseManager {
     static let unlistedKeptFolderTable = "unlistedKeptFolder"
+    private static let isLeftOutSQL = "keepChoice != 0 AND keepChoice IN (1, 2)"
+    private static var choice: Column { Column("keepChoice") }
+
+    private func itemsAtAndBelow(_ record: ItemMetadataRecord) -> QueryInterfaceRequest<ItemMetadataRecord> {
+        let below = ItemMetadataRecord.hasServerUrl(equalTo: fullServerPathUrl(for: record.metadata), includingDescendants: true)
+        return ItemMetadataRecord.filter(record.directory ? ItemMetadataRecord.Columns.ocId == record.ocId || below : ItemMetadataRecord.Columns.ocId == record.ocId)
+    }
+
+    /// Whether the nearest folder above which says anything keeps what it holds.
+    private func isHeldFromAbove(_ record: ItemMetadataRecord, in db: Database) throws -> Bool {
+        guard record.ocId != NSFileProviderItemIdentifier.rootContainer.rawValue else { return false }
+        var cursor = record.metadata
+        while let parent = try rows.parentDirectoryMetadataForItem(cursor, in: db) {
+            if parent.keepDownloaded { return true }
+            if try isLeftOut(parent.ocId, in: db) { return false }
+            cursor = parent.metadata
+        }
+        return try rows.itemMetadata(ocId: NSFileProviderItemIdentifier.rootContainer.rawValue, in: db)?.keepDownloaded == true
+    }
+
+    private func isBelowLeftOut(_ record: ItemMetadataRecord, in db: Database) throws -> Bool {
+        var cursor = record.metadata
+        while let parent = try rows.parentDirectoryMetadataForItem(cursor, in: db) {
+            if parent.keepDownloaded { return false }
+            if try isLeftOut(parent.ocId, in: db) { return true }
+            cursor = parent.metadata
+        }
+        return false
+    }
+
+    private func isLeftOut(_ ocId: String, in db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT 1 FROM itemMetadata WHERE ocId = ? AND keepChoice IN (1, 2)", arguments: [ocId]) == true
+    }
+
+    /// Whether the user left this item out of a kept folder. macOS is then told not to follow the folder.
+    func isLeftOut(_ ocId: String) -> Bool {
+        database.read("Could not look up whether an item is left out.", [.item: ocId]) { db in
+            try isLeftOut(ocId, in: db)
+        } ?? false
+    }
+
+    // MARK: - Choosing, and taking a choice back
+
+    /// Note what canceling has to put back. The caller ends this with ``endKeep(_:)`` or ``cancelKeep(_:)``.
+    func beginKeep(of item: SendableItemMetadata) throws -> UUID {
+        let running = runningKeeps.withLock { $0 }
+        let before = try database.reading { db in
+            guard let record = try rows.itemMetadata(ocId: item.ocId, in: db) else { throw ErrorPolicy.error(for: .database) }
+            let marked = itemsAtAndBelow(record)
+                .filter(ItemMetadataRecord.Columns.keepDownloaded == true || Self.choice != 0)
+                .select(ItemMetadataRecord.Columns.ocId, ItemMetadataRecord.Columns.keepDownloaded, Self.choice)
+            var states = try Dictionary(uniqueKeysWithValues: Row.fetchAll(db, marked).map { row -> (String, KeepState) in
+                (row["ocId"], KeepState(isKept: row["keepDownloaded"], choice: row["keepChoice"]))
+            })
+            // What another running keep pinned so far is no state to go back to, unless it was chosen since. The oldest knows best, so it comes last.
+            let atAndBelow = try identifiers(atAndBelow: item.ocId, in: db)
+            for other in running.reversed() {
+                var chosenSince = Set<String>()
+                for ocId in other.later {
+                    try chosenSince.formUnion(identifiers(atAndBelow: ocId, in: db))
+                }
+                for ocId in try identifiers(atAndBelow: other.item, in: db).intersection(atAndBelow).subtracting(chosenSince) {
+                    states[ocId] = other.before[ocId]
+                }
+            }
+            return states
+        }
+        let keep = RunningKeep(item: item.ocId, before: before)
+        runningKeeps.withLock { $0.append(keep) }
+        return keep.id
+    }
+
+    /// The keep finished. Those which began before it and still run leave its item as it is. Nothing happens if it was canceled.
+    func endKeep(_ id: UUID) {
+        runningKeeps.withLock { running in
+            guard let index = running.firstIndex(where: { $0.id == id }) else { return }
+            let item = running.remove(at: index).item
+            for earlier in running.indices.prefix(index) {
+                running[earlier].later.insert(item)
+            }
+        }
+    }
+
+    /// Put back what was kept and left out before, without undoing what was chosen since or what another running keep chose. What a kept folder above holds stays kept.
+    func cancelKeep(_ id: UUID) throws {
+        let (canceled, others) = runningKeeps.withLock { running -> (RunningKeep?, [RunningKeep]) in
+            guard let index = running.firstIndex(where: { $0.id == id }) else { return (nil, []) }
+            let canceled = running.remove(at: index)
+            // As if it had never been chosen.
+            for earlier in running.indices.prefix(index) {
+                running[earlier].later.remove(canceled.item)
+            }
+            return (canceled, running)
+        }
+        guard let canceled else { return }
+        try database.write(durability: .full) { db in
+            guard let record = try rows.itemMetadata(ocId: canceled.item, in: db) else { return }
+            // A later choice for this item or a folder above it decides.
+            var cursor = record.metadata
+            var atAndAbove = [record.ocId, NSFileProviderItemIdentifier.rootContainer.rawValue]
+            while let parent = try rows.parentDirectoryMetadataForItem(cursor, in: db) {
+                atAndAbove.append(parent.ocId)
+                cursor = parent.metadata
+            }
+            guard canceled.later.isDisjoint(with: atAndAbove) else { return }
+
+            let all = try identifiers(atAndBelow: canceled.item, in: db)
+            var untouched = Set<String>()
+            for ocId in canceled.later.union(others.map(\.item)) where all.contains(ocId) {
+                try untouched.formUnion(identifiers(atAndBelow: ocId, in: db))
+            }
+            for ocId in all.subtracting(untouched) {
+                let state = canceled.before[ocId] ?? KeepState()
+                try ItemMetadataRecord.filter(key: ocId).updateAll(db, Self.choice.set(to: state.choice))
+                try ItemMetadataRecord.filter(key: ocId).updateAll(db, ItemMetadataRecord.Columns.keepDownloaded.set(to: state.isKept))
+                if !state.isKept {
+                    try endListing(of: ocId, in: db)
+                }
+            }
+
+            if try !isLeftOut(record.ocId, in: db), try isHeldFromAbove(record, in: db) {
+                try ItemMetadataRecord.filter(key: record.ocId).updateAll(db, ItemMetadataRecord.Columns.keepDownloaded.set(to: true))
+            }
+            try completeKeptSubtrees(atAndBelow: record.ocId, in: db)
+        }
+    }
+
+    /// What arrived in a kept folder while it was chosen is kept as well, and the folder is listed again so that it is downloaded.
+    private func completeKeptSubtrees(atAndBelow ocId: String, in db: Database) throws {
+        guard let record = try rows.itemMetadata(ocId: ocId, in: db) else { return }
+        let folders = try itemsAtAndBelow(record)
+            .filter(ItemMetadataRecord.Columns.directory == true && ItemMetadataRecord.Columns.keepDownloaded == true && ItemMetadataRecord.Columns.deleted == false)
+            .fetchRecords(db, logger: logger)
+            .sorted { $0.normalizedServerUrl.utf8.count < $1.normalizedServerUrl.utf8.count }
+        var completed = Set<String>()
+        for folder in folders {
+            // A folder directly in one which is done is done, unless a left out folder above separates them.
+            let path = folder.normalizedServerUrl + "/" + folder.normalizedFileName
+            if completed.contains(folder.normalizedServerUrl) {
+                completed.insert(path)
+                continue
+            }
+            completed.insert(path)
+            _ = try keepWhatIsNotLeftOut(below: folder.metadata, in: db)
+            try db.execute(sql: "INSERT INTO \(Self.unlistedKeptFolderTable) (ocId) SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM \(Self.unlistedKeptFolderTable) WHERE ocId = ?1)", arguments: [folder.ocId])
+        }
+    }
+
+    private func identifiers(atAndBelow ocId: String, in db: Database) throws -> Set<String> {
+        guard let record = try rows.itemMetadata(ocId: ocId, in: db) else { return [] }
+        return try itemsAtAndBelow(record).select(ItemMetadataRecord.Columns.ocId, as: String.self).fetchSet(db)
+    }
+
+    /// With `isKeep`, the keep of this item itself is what is noted, which its own cancellation still takes back.
+    private func noteChoice(for ocId: String, isKeep: Bool) {
+        runningKeeps.withLock { running in
+            for index in running.indices where !isKeep || running[index].item != ocId {
+                running[index].later.insert(ocId)
+            }
+        }
+    }
+
+    /// The user chooses to keep an item: what was left out at or below it is not any more. For a folder, ``beginKeeping(_:)`` does this and records it to be listed.
+    func chooseToKeep(_ item: SendableItemMetadata) throws {
+        try database.write(durability: .full) { try chooseToKeep(item, in: $0) }
+        noteChoice(for: item.ocId, isKeep: true)
+    }
+
+    private func chooseToKeep(_ item: SendableItemMetadata, in db: Database) throws {
+        guard let record = try rows.itemMetadata(ocId: item.ocId, in: db) else { throw ErrorPolicy.error(for: .database) }
+        try itemsAtAndBelow(record).filter(Self.choice != 0).updateAll(db, Self.choice.set(to: KeepChoice.asTheFolder.rawValue))
+        if try isBelowLeftOut(record, in: db) {
+            try ItemMetadataRecord.filter(key: record.ocId).updateAll(db, Self.choice.set(to: KeepChoice.keptWithin.rawValue))
+        }
+        try ItemMetadataRecord.filter(key: record.ocId).updateAll(db, ItemMetadataRecord.Columns.keepDownloaded.set(to: true))
+    }
+
+    /// Pin everything below a folder which is not left out and not in a left out folder.
+    ///
+    /// - Returns: The items which are kept now.
+    private func keepWhatIsNotLeftOut(below folder: SendableItemMetadata, in db: Database) throws -> [SendableItemMetadata] {
+        let path = fullServerPathUrl(for: folder)
+        let below = ItemMetadataRecord.filter(ItemMetadataRecord.hasServerUrl(equalTo: path, includingDescendants: true))
+        let leftOut = try below.filter(sql: Self.isLeftOutSQL).fetchRecords(db, logger: logger)
+        let leftOutIdentifiers = Set(leftOut.map(\.ocId))
+        let leftOutFolders = Set(leftOut.filter(\.directory).map { $0.normalizedServerUrl + "/" + $0.normalizedFileName })
+        func isInLeftOutFolder(_ record: ItemMetadataRecord) -> Bool {
+            guard !leftOutFolders.isEmpty else { return false }
+            var url = record.normalizedServerUrl[...]
+            while url.count > path.count {
+                if leftOutFolders.contains(String(url)) { return true }
+                guard let slash = url.lastIndex(of: "/") else { break }
+                url = url[..<slash]
+            }
+            return false
+        }
+        let kept = try below.fetchRecords(db, logger: logger).filter { !leftOutIdentifiers.contains($0.ocId) && !isInLeftOutFolder($0) }
+        for chunk in kept.filter({ !$0.keepDownloaded }).map(\.ocId).chunked(into: MetadataDatabase.inClauseChunkSize) {
+            try ItemMetadataRecord.filter(chunk.contains(ItemMetadataRecord.Columns.ocId))
+                .updateAll(db, ItemMetadataRecord.Columns.keepDownloaded.set(to: true))
+        }
+        return kept.map { record in
+            var metadata = record.metadata
+            metadata.keepDownloaded = true
+            return metadata
+        }
+    }
+
+    /// For an item which is made again with another identifier.
+    func carryKeepChoice(from oldIdentifier: String, to newIdentifier: String) throws {
+        try database.write(durability: .full) { db in
+            try db.execute(
+                sql: "UPDATE itemMetadata SET keepChoice = (SELECT ABS(keepChoice) FROM itemMetadata WHERE ocId = ?1) WHERE ocId = ?2 AND EXISTS (SELECT 1 FROM itemMetadata WHERE ocId = ?1)",
+                arguments: [oldIdentifier, newIdentifier]
+            )
+        }
+    }
 
     /// Record that a folder is kept downloaded and not listed yet, in one transaction.
     func beginKeeping(_ folder: SendableItemMetadata) throws {
         try database.write(durability: .full) { db in
-            guard var record = try rows.itemMetadata(ocId: folder.ocId, in: db) else { throw ErrorPolicy.error(for: .database) }
-            record.keepDownloaded = true
-            try record.upsertRow(db)
+            try chooseToKeep(folder, in: db)
             // A new pin starts over, without what an earlier one reported.
             try endListing(of: folder.ocId, in: db)
             try db.execute(sql: "INSERT INTO \(Self.unlistedKeptFolderTable) (ocId) VALUES (?)", arguments: [folder.ocId])
         }
+        noteChoice(for: folder.ocId, isKeep: true)
     }
 
     /// Undo ``beginKeeping(_:)`` for a folder which could not be listed at all, unless the user unpinned it meanwhile.
@@ -49,52 +292,33 @@ extension FilesDatabaseManager {
     func keepKnownDescendants(of folder: SendableItemMetadata) throws -> [SendableItemMetadata] {
         try database.write(durability: .full) { db in
             guard try rows.itemMetadata(ocId: folder.ocId, in: db)?.keepDownloaded == true else { return [] }
-            let below = ItemMetadataRecord.filter(ItemMetadataRecord.hasServerUrl(equalTo: fullServerPathUrl(for: folder), includingDescendants: true))
-            try below.filter(ItemMetadataRecord.Columns.keepDownloaded == false)
-                .updateAll(db, ItemMetadataRecord.Columns.keepDownloaded.set(to: true))
-            return try below.fetchRecords(db, logger: logger).map(\.metadata)
+            // The user can have left something out while it was listed.
+            return try keepWhatIsNotLeftOut(below: folder, in: db)
         }
     }
 
-    /// Unpin an item with all below it, and cut the pins above it, in one transaction, so that no listing runs between the parts.
-    func stopKeeping(_ item: SendableItemMetadata) throws -> Item.FragmentationOutcome {
+    /// Unpin an item with all below it, in one transaction, so that no listing runs between the parts. In a kept folder the item is then left out.
+    func stopKeeping(_ item: SendableItemMetadata) throws {
         try database.write(durability: .full) { db in
             guard let record = try rows.itemMetadata(ocId: item.ocId, in: db) else { throw ErrorPolicy.error(for: .database) }
-            var released = [record.ocId]
-            if record.directory {
-                let below = ItemMetadataRecord.filter(ItemMetadataRecord.hasServerUrl(equalTo: fullServerPathUrl(for: record.metadata), includingDescendants: true))
-                released += try below.select(ItemMetadataRecord.Columns.ocId, as: String.self).fetchAll(db)
-            }
+            let released = try itemsAtAndBelow(record).select(ItemMetadataRecord.Columns.ocId, as: String.self).fetchAll(db)
+            let wereKept = try itemsAtAndBelow(record).filter(ItemMetadataRecord.Columns.keepDownloaded == true && ItemMetadataRecord.Columns.ocId != record.ocId)
+                .select(ItemMetadataRecord.Columns.ocId, as: String.self).fetchAll(db)
             for ocId in released {
                 try ItemMetadataRecord.filter(key: ocId).filter(ItemMetadataRecord.Columns.keepDownloaded == true)
                     .updateAll(db, ItemMetadataRecord.Columns.keepDownloaded.set(to: false))
+                try ItemMetadataRecord.filter(key: ocId).filter(Self.choice != 0).updateAll(db, Self.choice.set(to: KeepChoice.asTheFolder.rawValue))
                 try endListing(of: ocId, in: db)
             }
-            return try fragmentPins(above: record.metadata, in: db)
-        }
-    }
-
-    ///
-    /// Walk the parent chain of an item, pinning every child beside the chain which is not pinned yet, then unpinning every pinned ancestor.
-    ///
-    func fragmentPins(above item: SendableItemMetadata, in db: Database) throws -> Item.FragmentationOutcome {
-        var ancestors = [SendableItemMetadata]()
-        var cousins = [SendableItemMetadata]()
-        var cursor = item
-        while let parent = try rows.parentDirectoryMetadataForItem(cursor, in: db)?.metadata, parent.keepDownloaded {
-            let children = try ItemMetadataRecord
-                .filter(ItemMetadataRecord.hasServerUrl(equalTo: fullServerPathUrl(for: parent), includingDescendants: false))
-                .fetchRecords(db, logger: logger)
-            cousins += children.map(\.metadata).filter { $0.ocId != cursor.ocId && !$0.keepDownloaded }
-            ancestors.append(parent)
-            cursor = parent
-        }
-        for (items, isKept) in [(cousins, true), (ancestors, false)] {
-            for item in items {
-                try ItemMetadataRecord.filter(key: item.ocId).updateAll(db, ItemMetadataRecord.Columns.keepDownloaded.set(to: isKept))
+            if try isHeldFromAbove(record, in: db) {
+                try ItemMetadataRecord.filter(key: record.ocId).updateAll(db, Self.choice.set(to: KeepChoice.leftOut.rawValue))
+                // A writer which read one of these as kept must not keep it again. Like what is left out by a move, it is kept again by a move into a kept folder.
+                for ocId in wereKept {
+                    try ItemMetadataRecord.filter(key: ocId).updateAll(db, Self.choice.set(to: KeepChoice.leftOutByMove.rawValue))
+                }
             }
         }
-        return Item.FragmentationOutcome(unpinnedAncestors: ancestors, newlyPinnedCousins: cousins)
+        noteChoice(for: item.ocId, isKeep: false)
     }
 
     /// End the record of a folder which is not to be listed. One in the Trash keeps it, to be listed after a restore.
@@ -208,7 +432,8 @@ extension FilesDatabaseManager {
             try children.filter(ItemMetadataRecord.Columns.keepDownloaded == false)
                 .updateAll(db, ItemMetadataRecord.Columns.keepDownloaded.set(to: true))
             try ItemMetadataRecord.filter(key: folder.ocId).updateAll(db, ItemMetadataRecord.Columns.visitedDirectory.set(to: true))
-            let subfolders = try children.filter(ItemMetadataRecord.Columns.directory == true && ItemMetadataRecord.Columns.e2eEncrypted == false)
+            // A child which is left out stays unpinned, and is not listed for the pin.
+            let subfolders = try children.filter(ItemMetadataRecord.Columns.directory == true && ItemMetadataRecord.Columns.e2eEncrypted == false && ItemMetadataRecord.Columns.keepDownloaded == true)
                 .select(ItemMetadataRecord.Columns.ocId, as: String.self)
                 .fetchAll(db)
                 .filter { $0 != folder.ocId }
@@ -238,10 +463,10 @@ extension FilesDatabaseManager {
                 FROM \(items) WHERE keepDownloaded AND directory AND NOT deleted
                 UNION
                 SELECT child.normalizedServerUrl || '/' || child.normalizedFileName FROM held CROSS JOIN \(items) AS child ON child.normalizedServerUrl = held.path
-                WHERE child.directory AND NOT child.keepDownloaded AND NOT child.deleted AND NOT child.e2eEncrypted AND child.ocId != '\(NSFileProviderItemIdentifier.rootContainer.rawValue)'
+                WHERE child.directory AND NOT child.keepDownloaded AND child.keepChoice NOT IN (1, 2) AND NOT child.deleted AND NOT child.e2eEncrypted AND child.ocId != '\(NSFileProviderItemIdentifier.rootContainer.rawValue)'
             )
             SELECT item.ocId, item.serverUrl, item.fileName, item.directory FROM held CROSS JOIN \(items) AS item ON item.normalizedServerUrl = held.path
-            WHERE NOT item.keepDownloaded AND \(isMissing)
+            WHERE NOT item.keepDownloaded AND item.keepChoice NOT IN (1, 2) AND \(isMissing)
             """
         ] {
             for row in try Row.fetchAll(db, sql: sql) {

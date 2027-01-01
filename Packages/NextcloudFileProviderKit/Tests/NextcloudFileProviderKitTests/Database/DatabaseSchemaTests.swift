@@ -55,7 +55,7 @@ extension DatabaseTestSuites {
             let digest = SHA256.hash(data: Data(schema.utf8)).map { String(format: "%02x", $0) }.joined()
 
             // A change of the schema changes this digest; update the expectation with it.
-            #expect(digest == "5bbaae30119fc5e078485c6cc9a9a6d27cfe2816883c7f08eaa70bd259e58b73", "Schema:\n\(schema)")
+            #expect(digest == "610f79e3feee1c4677484f58551f98a8cfdc8543db55d325e0e3a57a8b3c5acb", "Schema:\n\(schema)")
         }
 
         @Test func databaseVersionsStayInTheTestProcess() async throws {
@@ -440,6 +440,24 @@ extension DatabaseTestSuites {
                 #expect(plan.contains("itemMetadata_on_location"), "Plan: \(plan)")
                 #expect(!plan.contains("SCAN itemMetadata"), "Plan: \(plan)")
             }
+        }
+
+        @Test func theScanLooksForDownloadsBelowAFolderInTheirIndex() throws {
+            let plan = try manager.database.writer.read { db in
+                let statement = try ItemMetadataRecord
+                    .filter(
+                        ItemMetadataRecord.hasServerUrl(equalTo: "https://a/b", includingDescendants: true)
+                            && ItemMetadataRecord.isMaterialised
+                            && ItemMetadataRecord.Columns.deleted == false
+                    )
+                    .makePreparedRequest(db).statement
+                return try Row
+                    .fetchAll(db, sql: "EXPLAIN QUERY PLAN " + statement.sql, arguments: statement.arguments)
+                    .map { $0["detail"] as String }
+                    .joined(separator: " | ")
+            }
+
+            #expect(plan.contains("itemMetadata_materialised"), "Plan: \(plan)")
         }
 
         @Test func evictableDescendantLookupsDoNotReadEveryRowBelowTheFolder() throws {

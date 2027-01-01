@@ -21,11 +21,17 @@ struct KeptFolderListing {
 
     /// Keep a folder and list what is below it.
     ///
-    /// - Throws: If the folder itself cannot be listed. It is then kept only if it was before.
-    func keep(_ folder: SendableItemMetadata) async throws {
+    /// - Parameters:
+    ///   - didBegin: Called once the folder is recorded as kept, before anything is listed.
+    ///   - report: Called with the folders listed and the folders found so far.
+    /// - Throws: If the folder itself cannot be listed. It is then kept only if it was before. `CancellationError` if the task is canceled, which leaves the records for the caller to end.
+    func keep(_ folder: SendableItemMetadata, didBegin: () async -> Void = {}, report: (_ listed: Int, _ found: Int) -> Void = { _, _ in }) async throws {
         let wasKept = dbManager.itemMetadata(ocId: folder.ocId)?.keepDownloaded == true
         try dbManager.beginKeeping(folder)
-        if let error = await list([folder.ocId], at: Date()).error(of: folder.ocId) {
+        await didBegin()
+        let outcome = await list([folder.ocId], at: Date(), waits: true, report: report)
+        try Task.checkCancellation()
+        if let error = outcome.error(of: folder.ocId) {
             try dbManager.abandonKeeping(folder, wasKept: wasKept)
             let identifier = NSFileProviderItemIdentifier(folder.ocId)
             throw error.fileProviderError(handlingNoSuchItemErrorUsingItemIdentifier: identifier) ?? ErrorPolicy.error(for: .unexpectedReply)
@@ -62,8 +68,8 @@ struct KeptFolderListing {
         FileProviderLogger(category: "KeptFolderListing", log: log)
     }
 
-    /// Each folder is tried once. A server which cannot be reached, or fails three times in a row, ends the run.
-    private func list(_ folders: [String], at date: Date, while shouldContinue: () -> Bool = { true }) async -> Outcome {
+    /// Each folder is tried once. With `waits`, a folder another run reads is read after it, so that the caller has everything listed when this returns. A server which cannot be reached, or fails three times in a row, ends the run.
+    private func list(_ folders: [String], at date: Date, while shouldContinue: () -> Bool = { true }, waits: Bool = false, report: (Int, Int) -> Void = { _, _ in }) async -> Outcome {
         var queue = folders
         var seen = Set(folders)
         var next = 0
@@ -72,7 +78,13 @@ struct KeptFolderListing {
         while next < queue.count, shouldContinue(), !Task.isCancelled {
             let ocId = queue[next]
             next += 1
-            guard dbManager.claimListing(of: ocId) else { continue }
+            guard dbManager.claimListing(of: ocId) else {
+                if waits {
+                    next -= 1
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                continue
+            }
             defer { dbManager.endClaim(of: ocId) }
             do {
                 guard let folder = try dbManager.keptFolder(ocId) else {
@@ -89,6 +101,8 @@ struct KeptFolderListing {
                     enumeratedItemIdentifier: NSFileProviderItemIdentifier(ocId),
                     log: log
                 )
+                // A read which was canceled says nothing about the folder.
+                if Task.isCancelled { break }
                 if let error = result.error, error != .success {
                     logger.error("Could not list a folder which is kept downloaded.", [.url: folder.remotePath(), .error: error])
                     outcome.failed[ocId] = error
@@ -108,6 +122,7 @@ struct KeptFolderListing {
                     queue.append(subfolder)
                 }
                 outcome.listed.append(ocId)
+                report(next, queue.count)
             } catch {
                 logger.error("Could not record the listing of a kept folder.", [.item: ocId, .error: error])
                 break

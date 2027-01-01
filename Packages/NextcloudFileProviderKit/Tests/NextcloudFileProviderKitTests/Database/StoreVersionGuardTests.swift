@@ -313,6 +313,31 @@ struct StoreVersionGuardTests {
         #expect(StoreVersionGuard.recordedVersion(at: databaseURL) == StoreVersion.current)
     }
 
+    /// Every older version with its pins, which none of them had a way to leave anything out of.
+    @Test(arguments: ["v1_initial", "v2_openFailures", "v3_backingStore", "v4_readFoldersAgain", "v6_pendingDecisions", "v7_versionQuestions", "v8_unsentEdits", "v9_cancellations", "v10_keptDownloads"])
+    func anOlderVersionKeepsItsPinsAndLeavesNothingOut(migration: String) throws {
+        let pool = try DatabasePool(path: databaseURL.path)
+        try DatabaseSchema.migrator.migrate(pool, upTo: migration)
+        let version = try #require(Int(migration.dropFirst().prefix { $0.isNumber }))
+        try pool.write { db in
+            var folder = DatabaseTestSuites.makeFile(ocId: "folder", fileName: "Folder")
+            folder.directory = true
+            folder.keepDownloaded = true
+            try ItemMetadataRecord(folder).upsertRow(db)
+            try db.execute(sql: "PRAGMA user_version = \(version)")
+        }
+        try pool.close()
+        var marker = domainDefaults
+        marker.latestSeenDatabaseVersion = version
+
+        let manager = openManager()
+
+        #expect(manager.itemMetadata(ocId: "folder")?.keepDownloaded == true)
+        #expect(!manager.isLeftOut("folder"))
+        #expect(try manager.keptDownloads().isListing)
+        #expect(StoreVersionGuard.recordedVersion(at: databaseURL) == StoreVersion.current)
+    }
+
     /// Version 7 did not record which changes had contents.
     @Test func versionSevenTakesWhatCanBeAnEditForOne() throws {
         let pool = try DatabasePool(path: databaseURL.path)

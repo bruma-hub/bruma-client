@@ -390,6 +390,11 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
     }
 
     public var contentPolicy: NSFileProviderContentPolicy {
+        // Without a policy of its own, macOS would take that of the kept folder above.
+        if dbManager.isLeftOut(metadata.ocId) {
+            return .downloadLazily
+        }
+
         if metadata.keepDownloaded {
             return .downloadEagerlyAndKeepDownloaded
         }

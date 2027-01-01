@@ -108,7 +108,7 @@ public enum StatusText {
             case let .missing(count): count == 1 ? "1 file still to download" : "\(grouped(count)) files still to download"
             case .unreadable(0): "Some folders could not be read"
             case let .unreadable(count): "\(Self.kept(.missing(count))); some folders could not be read"
-            case .complete: "All on this Mac"
+            case .complete: "Everything you keep downloaded is on this Mac"
         }
     }
 

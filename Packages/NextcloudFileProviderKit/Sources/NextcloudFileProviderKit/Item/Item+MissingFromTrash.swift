@@ -105,6 +105,7 @@ extension Item {
             }
         }
 
+        guard (try? dbManager.carryKeepChoice(from: metadata.ocId, to: created.metadata.ocId)) != nil else { return (nil, ErrorPolicy.error(for: .database)) }
         guard metadata.keepDownloaded, !created.metadata.keepDownloaded else { return (created, nil) }
         guard let kept = try? dbManager.set(keepDownloaded: true, for: created.metadata) else { return (nil, ErrorPolicy.error(for: .database)) }
         return (created.copy(with: kept), nil)

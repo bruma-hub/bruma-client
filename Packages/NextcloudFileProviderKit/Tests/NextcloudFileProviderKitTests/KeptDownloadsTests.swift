@@ -441,6 +441,327 @@ extension DatabaseTestSuites {
             #expect(try !status().hasUnreadableFolders && !status().isListing)
         }
 
+        // MARK: - Left out of a kept folder
+
+        private func choice(_ ocId: String) throws -> Int? {
+            try manager.database.writer.read { try Int.fetchOne($0, sql: "SELECT keepChoice FROM itemMetadata WHERE ocId = ?", arguments: [ocId]) }
+        }
+
+        private func stored(_ ocId: String) throws -> SendableItemMetadata {
+            try #require(manager.itemMetadata(ocId: ocId))
+        }
+
+        private func isLeftOut(_ ocId: String) -> Bool {
+            manager.isLeftOut(ocId) && !isKept(ocId)
+        }
+
+        private func keepAndLeaveOutSub() async throws {
+            try await listing().keep(pin)
+            try manager.stopKeeping(stored("sub"))
+        }
+
+        @Test func aSubfolderLeftOutLeavesTheFolderKept() async throws {
+            try await keepAndLeaveOutSub()
+
+            #expect(isLeftOut("sub"))
+            #expect(["pin", "a"].allSatisfy(isKept) && !isKept("b"))
+            #expect(try status().missingFiles == ["a"])
+            #expect(try !status().isListing)
+        }
+
+        @Test func whatArrivesInALeftOutFolderIsLeftOut() async throws {
+            try await keepAndLeaveOutSub()
+            let sub = try #require(server.rootItem!.children[0].children.first { $0.identifier == "sub" })
+            Self.remote("late", "late.txt", in: sub)
+            Self.remote("lateFolder", "Late", in: sub, directory: true)
+
+            _ = await Enumerator.readServerUrl(Self.subPath, account: Self.account, remoteInterface: server, dbManager: manager, log: FileProviderLogMock())
+            await listing().listDueFolders()
+
+            #expect(!isKept("late") && !isKept("lateFolder"))
+            #expect(try status().missingFiles == ["a"])
+        }
+
+        @Test func listingTheKeptFolderAgainDoesNotBringALeftOutOneBack() async throws {
+            try await keepAndLeaveOutSub()
+
+            try manager.beginKeeping(stored("pin"))
+            await listing().listDueFolders()
+            _ = try manager.keepKnownDescendants(of: pin)
+
+            #expect(isLeftOut("sub") && !isKept("b"))
+        }
+
+        @Test func aWriteOfValuesReadBeforeLeavingOutDoesNotKeepAgain() async throws {
+            try await listing().keep(pin)
+            let readBefore = try stored("sub")
+            try manager.stopKeeping(readBefore)
+
+            manager.addItemMetadata(readBefore)
+
+            #expect(isLeftOut("sub"))
+        }
+
+        @Test func choosingToKeepAgainBringsItBack() async throws {
+            try await keepAndLeaveOutSub()
+
+            try manager.chooseToKeep(stored("sub"))
+            try await listing().keep(stored("sub"))
+
+            #expect(isKept("sub") && isKept("b") && !manager.isLeftOut("sub"))
+            #expect(try Set(status().missingFiles) == ["a", "b"])
+        }
+
+        @Test func aLeftOutItemStaysSoThroughRenamesAndMoves() async throws {
+            try await keepAndLeaveOutSub()
+            var other = Self.folder("other", "Other", in: Self.pinPath)
+            other.keepDownloaded = true
+            other.visitedDirectory = true
+            manager.addItemMetadata(other)
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "sub", newServerUrl: Self.pinPath, newFileName: "Renamed")
+            #expect(isLeftOut("sub") && !isKept("b"))
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "sub", newServerUrl: Self.pinPath + "/Other", newFileName: "Renamed")
+            #expect(isLeftOut("sub") && !isKept("b"))
+
+            // A move out of everything kept leaves the choice, and back in it is still left out.
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "sub", newServerUrl: Self.account.davFilesUrl, newFileName: "Sub")
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "sub", newServerUrl: Self.pinPath, newFileName: "Sub")
+            #expect(isLeftOut("sub") && !isKept("b"))
+        }
+
+        @Test func aKeptFileMovedIntoALeftOutFolderIsLeftOutUntilItIsMovedBack() async throws {
+            try await keepAndLeaveOutSub()
+            var file = try stored("a")
+
+            file.serverUrl = Self.subPath
+            manager.addItemMetadata(file)
+            #expect(isLeftOut("a"))
+
+            file = try stored("a")
+            file.serverUrl = Self.pinPath
+            manager.addItemMetadata(file)
+            #expect(isKept("a") && !manager.isLeftOut("a"))
+        }
+
+        @Test func aKeptFolderMovedIntoALeftOutFolderIsLeftOutWithWhatItHolds() async throws {
+            try await keepAndLeaveOutSub()
+            var other = Self.folder("other", "Other", in: Self.pinPath)
+            other.keepDownloaded = true
+            manager.addItemMetadata(other)
+            var inner = DatabaseTestSuites.makeFile(ocId: "inner", fileName: "inner.txt", serverUrl: Self.pinPath + "/Other")
+            inner.keepDownloaded = true
+            manager.addItemMetadata(inner)
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "other", newServerUrl: Self.subPath, newFileName: "Other")
+
+            #expect(!isKept("other") && !isKept("inner"))
+        }
+
+        @Test func whatWasChosenInsideALeftOutFolderStaysKeptWhenTheFolderMoves() async throws {
+            try await keepAndLeaveOutSub()
+            try manager.chooseToKeep(stored("b"))
+            _ = try manager.set(keepDownloaded: true, for: stored("b"))
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "sub", newServerUrl: Self.pinPath, newFileName: "Renamed")
+
+            #expect(isKept("b") && isLeftOut("sub"))
+        }
+
+        @Test func anItemWhichTakesALeftOutNameIsLeftOut() async throws {
+            try await keepAndLeaveOutSub()
+            try manager.stopKeeping(stored("a"))
+            var replacement = DatabaseTestSuites.makeFile(ocId: "a2", fileName: "a.txt", serverUrl: Self.pinPath)
+            replacement.keepDownloaded = true
+
+            manager.addItemMetadata(replacement)
+
+            #expect(isLeftOut("a2"))
+        }
+
+        @Test func aFolderWhichTakesALeftOutNameIsLeftOut() async throws {
+            try await keepAndLeaveOutSub()
+            let pinItem = server.rootItem!.children[0]
+            pinItem.children.removeAll { $0.identifier == "sub" }
+            let replacement = Self.remote("sub2", "Sub", in: pinItem, directory: true)
+            Self.remote("c", "c.txt", in: replacement)
+
+            _ = await Enumerator.readServerUrl(Self.pinPath, account: Self.account, remoteInterface: server, dbManager: manager, log: FileProviderLogMock())
+            await listing().listDueFolders()
+
+            #expect(isLeftOut("sub2") && !isKept("c"))
+            #expect(try status().missingFiles == ["a"])
+        }
+
+        @Test func whatOnlyWentWithALeftOutFolderIsNotKeptAgainByAWriter() async throws {
+            try await listing().keep(pin)
+            let readBefore = try stored("b")
+            try manager.stopKeeping(stored("sub"))
+
+            manager.addItemMetadata(readBefore)
+
+            #expect(!isKept("b"))
+        }
+
+        @Test func aKeptFolderKeepsWhatItHoldsThroughALeftOutFolderAndBack() async throws {
+            try await keepAndLeaveOutSub()
+            var other = Self.folder("other", "Other", in: Self.pinPath)
+            other.keepDownloaded = true
+            manager.addItemMetadata(other)
+            var inner = DatabaseTestSuites.makeFile(ocId: "inner", fileName: "inner.txt", serverUrl: Self.pinPath + "/Other")
+            inner.keepDownloaded = true
+            manager.addItemMetadata(inner)
+
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "other", newServerUrl: Self.subPath, newFileName: "Other")
+            _ = manager.renameDirectoryAndPropagateToChildren(ocId: "other", newServerUrl: Self.pinPath, newFileName: "Other")
+
+            #expect(isKept("other") && isKept("inner"))
+            #expect(!manager.isLeftOut("other") && !manager.isLeftOut("inner"))
+        }
+
+        @Test func aLeftOutItemAsksMacOSNotToKeepItInAKeptFolder() async throws {
+            try await keepAndLeaveOutSub()
+
+            let item = try Item(
+                metadata: stored("sub"), parentItemIdentifier: .init("pin"), account: Self.account,
+                remoteInterface: server, dbManager: manager
+            )
+
+            #expect(item.contentPolicy == .downloadLazily)
+        }
+
+        @Test func anItemUnderAKeptAccountFolderCanBeLeftOut() throws {
+            var root = Self.folder(NSFileProviderItemIdentifier.rootContainer.rawValue, NextcloudKit.shared.nkCommonInstance.rootFileName, in: Self.account.davFilesUrl)
+            root.keepDownloaded = true
+            manager.addItemMetadata(root)
+            var top = DatabaseTestSuites.makeFile(ocId: "top", fileName: "top.txt", serverUrl: Self.account.davFilesUrl)
+            top.keepDownloaded = true
+            manager.addItemMetadata(top)
+
+            try manager.stopKeeping(top)
+
+            #expect(isLeftOut("top"))
+            #expect(isKept(NSFileProviderItemIdentifier.rootContainer.rawValue))
+            #expect(try !status().missingFiles.contains("top"))
+        }
+
+        @Test func whatIsLeftOutStaysSoAfterARestartAndARepair() async throws {
+            try await keepAndLeaveOutSub()
+
+            let (manager, losses) = try repaired()
+
+            #expect(losses.isEmpty)
+            #expect(manager.isLeftOut("sub"))
+            #expect(manager.itemMetadata(ocId: "sub")?.keepDownloaded == false)
+        }
+
+        // MARK: - Stopping
+
+        @Test func aCanceledListingThrowsAndPuttingBackLeavesNothingKept() async throws {
+            let keep = try manager.beginKeep(of: pin)
+            let task = Task { [listing = listing(), pin] in
+                try await listing.keep(pin, didBegin: { withUnsafeCurrentTask { $0?.cancel() } })
+            }
+            await #expect(throws: CancellationError.self) { try await task.value }
+
+            try manager.cancelKeep(keep)
+
+            #expect(!isKept("pin"))
+            #expect(try !status().hasKeptItems && !status().isListing)
+        }
+
+        @Test func puttingBackKeepsWhatWasKeptAndLeftOutBefore() async throws {
+            try await keepAndLeaveOutSub()
+            let keep = try manager.beginKeep(of: stored("sub"))
+            try await listing().keep(stored("sub"))
+
+            try manager.cancelKeep(keep)
+
+            #expect(isLeftOut("sub") && !isKept("b"))
+            #expect(isKept("pin") && isKept("a"))
+        }
+
+        @Test func cancelingInsideAFolderWhichWasKeptMeanwhileLeavesItKept() async throws {
+            let outer = try manager.beginKeep(of: pin)
+            try manager.beginKeeping(pin)
+            manager.addItemMetadata(Self.folder("sub", "Sub", in: Self.pinPath))
+            let inner = try manager.beginKeep(of: stored("sub"))
+            try await listing().keep(stored("sub"))
+            try await listing().keep(pin)
+            manager.endKeep(outer)
+
+            try manager.cancelKeep(inner)
+
+            #expect(["pin", "a", "sub", "b"].allSatisfy(isKept))
+        }
+
+        @Test func cancelingTheOuterKeepLeavesTheRunningInnerOne() async throws {
+            manager.addItemMetadata(Self.folder("sub", "Sub", in: Self.pinPath))
+            let outer = try manager.beginKeep(of: pin)
+            try manager.beginKeeping(pin)
+            let inner = try manager.beginKeep(of: stored("sub"))
+            try await listing().keep(stored("sub"))
+
+            try manager.cancelKeep(outer)
+
+            #expect(!isKept("pin"))
+            #expect(isKept("sub") && isKept("b"))
+
+            try manager.cancelKeep(inner)
+
+            #expect(!isKept("sub") && !isKept("b"))
+            #expect(try !status().hasKeptItems && !status().isListing)
+        }
+
+        @Test func cancelingDoesNotUndoARemovalChosenMeanwhile() async throws {
+            try await listing().keep(pin)
+            try manager.stopKeeping(stored("pin"))
+            try manager.chooseToKeep(stored("a"))
+            let keep = try manager.beginKeep(of: stored("a"))
+            try manager.chooseToKeep(stored("a"))
+            try manager.stopKeeping(stored("a"))
+
+            try manager.cancelKeep(keep)
+
+            #expect(!isKept("a"))
+        }
+
+        @Test func whatArrivedInAFolderKeptBeforeIsKeptAfterCanceling() async throws {
+            var sub = Self.folder("sub", "Sub", in: Self.pinPath)
+            sub.keepDownloaded = true
+            manager.addItemMetadata(sub)
+            let keep = try manager.beginKeep(of: pin)
+            try await listing().keep(pin)
+
+            try manager.cancelKeep(keep)
+
+            #expect(!isKept("pin") && !isKept("a"))
+            #expect(isKept("sub") && isKept("b"))
+            #expect(try status().missingFiles == ["b"])
+        }
+
+        @Test func keepingWaitsForAFolderAnotherRunReads() async throws {
+            #expect(manager.claimListing(of: "pin"))
+            let other = Task { [manager] in
+                try await Task.sleep(nanoseconds: 200_000_000)
+                manager.endClaim(of: "pin")
+            }
+
+            try await listing().keep(pin)
+            try await other.value
+
+            #expect(["pin", "a", "sub", "b"].allSatisfy(isKept))
+        }
+
+        @Test func theListingReportsHowFarItIs() async throws {
+            var reports = [[Int]]()
+
+            try await listing().keep(pin, report: { reports.append([$0, $1]) })
+
+            #expect(reports == [[1, 2], [2, 2]])
+        }
+
         // MARK: - Repair
 
         private func repaired() throws -> (manager: FilesDatabaseManager, losses: DatabaseRepair.Losses) {

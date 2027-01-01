@@ -80,6 +80,10 @@ struct FolderPlacement: Sendable {
             .fetchRecords(db, logger: logger)
 
         for occupant in occupants {
+            // A folder is parked before its successor is written, so what was chosen for the name is marked to pass to it here.
+            if !occupant.deleted {
+                try db.execute(sql: "UPDATE itemMetadata SET keepChoice = -keepChoice WHERE ocId = ? AND keepChoice > 0", arguments: [occupant.ocId])
+            }
             let separator = occupant.deleted ? Self.holdingNameSeparator + Self.holdingNameSeparator : Self.holdingNameSeparator
             _ = try renameDirectoryAndPropagateToChildren(ocId: occupant.ocId, newServerUrl: occupant.serverUrl, newFileName: occupant.fileName + separator + occupant.ocId, in: db)
 

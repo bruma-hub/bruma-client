@@ -99,6 +99,8 @@ extension ItemRows {
             }
 
             try db.cachedStatement(sql: Self.softDeleteSQL).execute(arguments: [now.timeIntervalSinceReferenceDate, candidate.ocId])
+            // What was chosen for the name passes to the item which takes it.
+            try db.cachedStatement(sql: "UPDATE itemMetadata SET keepChoice = -keepChoice WHERE ocId = ? AND keepChoice > 0").execute(arguments: [candidate.ocId])
             evicted.append(candidate.ocId)
 
             logger.info("Evicted logical duplicate.", [

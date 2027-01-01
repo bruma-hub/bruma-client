@@ -102,6 +102,8 @@ public final class FilesDatabaseManager: Sendable {
     let failureState = OSAllocatedUnfairLock(uncheckedState: FailureState())
     /// The kept folders which a listing reads now.
     let keptListingsUnderWay = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// In the order they began.
+    let runningKeeps = OSAllocatedUnfairLock(initialState: [RunningKeep]())
 
     ///
     /// Open the domain's database, creating, importing or migrating it as needed.

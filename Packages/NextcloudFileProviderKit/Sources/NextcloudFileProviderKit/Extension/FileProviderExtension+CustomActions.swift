@@ -182,13 +182,15 @@ extension FileProviderExtension: NSFileProviderCustomAction {
         // Explicitly set totalUnitCount for clarity, though addChild with pendingUnitCount also defines this.
         progress.totalUnitCount = Int64(itemIdentifiers.count)
 
-        Task {
+        let work = Task {
             let localNcKit = self.ncKit
             let localDomain = self.domain
 
             do {
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     for identifier in itemIdentifiers {
+                        let itemProgress = Progress(totalUnitCount: 1)
+                        progress.addChild(itemProgress, withPendingUnitCount: 1)
                         group.addTask {
                             // This task processes one item.
                             guard let item = await Item.storedItem(
@@ -202,22 +204,32 @@ extension FileProviderExtension: NSFileProviderCustomAction {
                                     withIdentifier: identifier
                                 )
                             }
-                            try await item.set(keepDownloaded: keepDownloaded, domain: localDomain)
+                            try await item.set(keepDownloaded: keepDownloaded, domain: localDomain, progress: itemProgress) {
+                                // So that the status panel shows the downloads being checked.
+                                self.app?.reportOpenFailuresChanged(forDomainIdentifier: localDomain.identifier.rawValue)
+                            }
+                            itemProgress.completedUnitCount = itemProgress.totalUnitCount
                         }
                     }
 
-                    for try await _ in group {
-                        progress.completedUnitCount += 1
-                    }
+                    try await group.waitForAll()
                 }
                 logger.info("All items successfully processed for keepDownloaded=\(keepDownloaded)")
                 // The app must not keep saying what was true before.
                 app?.reportOpenFailuresChanged(forDomainIdentifier: localDomain.identifier.rawValue)
                 completionHandler(nil)
+            } catch is CancellationError {
+                logger.info("The keepDownloaded action was canceled.")
+                app?.reportOpenFailuresChanged(forDomainIdentifier: localDomain.identifier.rawValue)
+                completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
             } catch {
                 logger.error("Error during keepDownloaded=\(keepDownloaded) action: \(error.localizedDescription)")
                 completionHandler(error)
             }
+        }
+        // Allowing removal changes the database at once, so only keeping has anything to stop.
+        if keepDownloaded {
+            progress.cancellationHandler = { work.cancel() }
         }
         return progress
     }

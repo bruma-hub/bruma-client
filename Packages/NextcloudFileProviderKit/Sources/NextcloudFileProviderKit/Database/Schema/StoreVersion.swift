@@ -9,6 +9,6 @@
 enum StoreVersion {
     /// Version 5 changes no table. It has macOS read again which folder holds what is in a trashed folder.
     ///
-    /// Version 6 adds the questions about held changes, version 7 those about versions on the server, version 8 which items have an edit that was not uploaded, version 9 the uploads and deletions the user canceled, version 10 which pinned folders are not listed yet and which downloaded files are older than the server's.
-    static let current = 10
+    /// Version 6 adds the questions about held changes, version 7 those about versions on the server, version 8 which items have an edit that was not uploaded, version 9 the uploads and deletions the user canceled, version 10 which pinned folders are not listed yet and which downloaded files are older than the server's, version 11 what the user left out of a kept folder.
+    static let current = 11
 }

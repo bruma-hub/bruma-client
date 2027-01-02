@@ -69,6 +69,51 @@ struct AppModelTests {
         stopAll()
     }
 
+    // MARK: - Ignored patterns
+
+    @Test func addingAndRemovingSendsTheWholeListToEveryAccount() async throws {
+        _ = try world.existingAccount()
+        _ = try world.existingAccount(userID: "ben")
+        await model.start()
+        #expect(await eventually { model.sessions.count == 2 && model.sessions.allSatisfy(\.isConnected) })
+        func lastLists() -> [[String]?] { model.sessions.map { world.engine(of: $0.id)?.ignoreLists.last } }
+
+        #expect(model.addIgnoredPattern("*.log") == nil)
+        #expect(lastLists() == [["*.tmp", "*.log", "#own:*.log"], ["*.tmp", "*.log", "#own:*.log"]])
+        #expect(world.addedPatterns == ["*.log"])
+
+        model.removeIgnoredPattern("*.log")
+        #expect(lastLists() == [["*.tmp"], ["*.tmp"]])
+        #expect(world.addedPatterns.isEmpty)
+        stopAll()
+    }
+
+    @Test func aRefusedPatternIsNeitherSavedNorSent() async throws {
+        let session = try await startWithAccount()
+        let sent = world.engine(of: session.id)?.ignoreLists
+
+        #expect(model.addIgnoredPattern("*") == .matchesEverything)
+
+        #expect(world.addedPatterns.isEmpty)
+        #expect(model.ignoredPatterns.all == ["*.tmp"])
+        #expect(world.engine(of: session.id)?.ignoreLists == sent)
+        stopAll()
+    }
+
+    @Test func aNewConnectionGetsTheAdditionsOfAnEarlierRun() async throws {
+        world.addedPatterns = ["*.log"]
+        _ = try world.existingAccount()
+        // Made now, as a launch reads what was saved before it.
+        let model = AppModel(services: world.services)
+        await model.start()
+        let session = try #require(model.sessions.first)
+        #expect(await eventually { session.isConnected })
+
+        #expect(model.ignoredPatterns.added == ["*.log"])
+        #expect(world.engine(of: session.id)?.ignoreLists.first == ["*.tmp", "*.log", "#own:*.log"])
+        session.stop()
+    }
+
     // MARK: - Adding
 
     @Test func addsAnAccountInOrder() async throws {

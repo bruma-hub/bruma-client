@@ -20,6 +20,8 @@ enum AnnounceResult {
     /// Asks only if the person was never asked.
     func requestPermission() async
     func announce(_ notice: ShareNotice) async -> AnnounceResult
+    /// Never asks for the permission: that is asked when an account is added, or for a first share.
+    func notify(_ attention: Attention) async -> AnnounceResult
     /// Removes the account's notifications.
     func withdraw(account: UUID) async
     /// The folder's URL is security-scoped.
@@ -38,6 +40,8 @@ private enum ShareKey {
 
 private let shareCategory = "share"
 private let missingCategory = "missing"
+private let waitingCategory = "waiting"
+private let signInCategory = "signIn"
 
 enum NotificationPermission { case notDetermined, allowed, refused }
 
@@ -47,6 +51,7 @@ enum NotificationPermission { case notDetermined, allowed, refused }
     /// Returns when the person has answered, or macOS gave up on an answer.
     func requestPermission() async throws
     func deliver(_ notice: ShareNotice) async throws
+    func deliver(_ attention: Attention) async throws
 }
 
 @MainActor final class UserNotificationSystem: NotificationSystem {
@@ -76,6 +81,19 @@ enum NotificationPermission { case notDetermined, allowed, refused }
         info[ShareKey.browser] = notice.browser?.absoluteString
         content.userInfo = info
         try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
+    }
+
+    func deliver(_ attention: Attention) async throws {
+        let content = UNMutableNotificationContent()
+        content.title = attention.title
+        content.sound = .default
+        switch attention.action {
+            case .show: content.categoryIdentifier = waitingCategory
+            case .signIn: content.categoryIdentifier = signInCategory
+            case .none: break
+        }
+        content.userInfo = attention.account.map { [ShareKey.account: $0.uuidString] } ?? [:]
+        try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: attention.identifier, content: content, trigger: nil))
     }
 }
 
@@ -116,6 +134,21 @@ enum NotificationPermission { case notDetermined, allowed, refused }
         }
         do {
             try await system.deliver(notice)
+            return .told
+        } catch {
+            log(error)
+            return .failed
+        }
+    }
+
+    func notify(_ attention: Attention) async -> AnnounceResult {
+        switch await system.permission() {
+            // Not taken as said: what still waits is said once notifications are allowed.
+            case .refused, .notDetermined: return .unanswered
+            case .allowed: break
+        }
+        do {
+            try await system.deliver(attention)
             return .told
         } catch {
             log(error)
@@ -172,9 +205,16 @@ enum NotificationPermission { case notDetermined, allowed, refused }
 /// Passes on a click on a notification, or on its "Show".
 final class ShareResponses: NSObject, UNUserNotificationCenterDelegate, Sendable {
     private let show: @MainActor @Sendable (ShareTarget) async -> Void
+    private let showWaiting: @MainActor @Sendable () -> Void
+    private let signIn: @MainActor @Sendable (UUID) -> Void
 
-    @MainActor init(show: @escaping @MainActor @Sendable (ShareTarget) async -> Void) {
+    @MainActor init(
+        show: @escaping @MainActor @Sendable (ShareTarget) async -> Void, showWaiting: @escaping @MainActor @Sendable () -> Void,
+        signIn: @escaping @MainActor @Sendable (UUID) -> Void
+    ) {
         self.show = show
+        self.showWaiting = showWaiting
+        self.signIn = signIn
         super.init()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -183,6 +223,11 @@ final class ShareResponses: NSObject, UNUserNotificationCenterDelegate, Sendable
         center.setNotificationCategories([
             UNNotificationCategory(identifier: shareCategory, actions: [showing], intentIdentifiers: []),
             UNNotificationCategory(identifier: missingCategory, actions: [open], intentIdentifiers: []),
+            UNNotificationCategory(identifier: waitingCategory, actions: [showing], intentIdentifiers: []),
+            UNNotificationCategory(
+                identifier: signInCategory, actions: [UNNotificationAction(identifier: "signIn", title: "Sign In", options: [.foreground])],
+                intentIdentifiers: []
+            ),
         ])
     }
 
@@ -201,6 +246,12 @@ final class ShareResponses: NSObject, UNUserNotificationCenterDelegate, Sendable
         let info = content.userInfo
         if response.actionIdentifier == UNNotificationDismissActionIdentifier {
             // Nothing was asked for.
+        } else if content.categoryIdentifier == waitingCategory {
+            Task { [showWaiting] in await showWaiting() }
+        } else if content.categoryIdentifier == signInCategory {
+            if let account = (info[ShareKey.account] as? String).flatMap(UUID.init) {
+                Task { [signIn] in await signIn(account) }
+            }
         } else if content.categoryIdentifier == missingCategory {
             if let browser = (info[ShareKey.browser] as? String).flatMap(URL.init(string:)) {
                 Task { @MainActor in _ = NSWorkspace.shared.open(browser) }

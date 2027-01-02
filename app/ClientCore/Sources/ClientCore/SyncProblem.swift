@@ -60,7 +60,7 @@ public struct SyncProblem: Identifiable, Hashable, Sendable {
 
 /// Why something is not synced.
 public enum SyncFailure: Sendable, CaseIterable {
-    case storageFull, serverUnreachable, signInRequired, notPermitted, inTrash, neverUploaded, neverDownloaded, refused, unconfirmedUpload, deletedOnServer, nameTaken, missing, diskFull, temporary
+    case storageFull, serverUnreachable, signInRequired, notPermitted, inTrash, neverUploaded, neverDownloaded, refused, unconfirmedUpload, deletedOnServer, folderKeptBack, nameTaken, missing, diskFull, temporary
 
     fileprivate init?(_ error: any Error) {
         let errors = Array(sequence(first: error as NSError) { $0.userInfo[NSUnderlyingErrorKey] as? NSError })
@@ -92,6 +92,8 @@ public enum SyncFailure: Sendable, CaseIterable {
                 .unconfirmedUpload
             } else if cocoaCodes.contains(.fileNoSuchFile) {
                 .deletedOnServer
+            } else if cocoaCodes.contains(.fileWriteInvalidFileName) {
+                .folderKeptBack
             } else {
                 .refused
             }
@@ -115,6 +117,7 @@ public enum SyncFailure: Sendable, CaseIterable {
             case .refused: "refused by the server"
             case .unconfirmedUpload: "upload not confirmed"
             case .deletedOnServer: "deleted on the server"
+            case .folderKeptBack: "folder not uploaded"
             case .nameTaken: "name already taken"
             case .missing: "missing"
             case .diskFull: "disk full"
@@ -126,7 +129,7 @@ public enum SyncFailure: Sendable, CaseIterable {
     public var canEndByWaiting: Bool {
         switch self {
             case .serverUnreachable, .signInRequired, .diskFull, .temporary: true
-            case .storageFull, .notPermitted, .inTrash, .neverUploaded, .neverDownloaded, .refused, .unconfirmedUpload, .deletedOnServer, .nameTaken, .missing: false
+            case .storageFull, .notPermitted, .inTrash, .neverUploaded, .neverDownloaded, .refused, .unconfirmedUpload, .deletedOnServer, .folderKeptBack, .nameTaken, .missing: false
         }
     }
 
@@ -143,6 +146,7 @@ public enum SyncFailure: Sendable, CaseIterable {
             case .refused: "This item could not be synced. Change it or try again."
             case .unconfirmedUpload: "The upload of \(name.isEmpty ? "this item" : "“\(name)”") couldn’t be confirmed. The server may or may not have it."
             case .deletedOnServer: "This item was deleted on the server. Your changes are only on this Mac."
+            case .folderKeptBack: "Its folder stays only on this Mac because of an ignored pattern, so the server still has this item where it was. Move it out of that folder."
             case .nameTaken: "Another item on the server has the same name."
             case .missing: "This item or its folder is no longer on the server."
             case .diskFull: "There is not enough free space on this Mac. Uploading a large file needs three times its size free."
@@ -155,7 +159,7 @@ public enum SyncFailure: Sendable, CaseIterable {
             case .notPermitted: "You don’t have permission to open this on the server."
             // The one kind of reading which is not tried again.
             case .neverDownloaded: "This cannot be opened. The server no longer has it, and it is not on this Mac."
-            case .inTrash, .neverUploaded, .refused, .unconfirmedUpload, .deletedOnServer, .nameTaken, .diskFull, .temporary: "This could not be read yet. The app will try again."
+            case .inTrash, .neverUploaded, .refused, .unconfirmedUpload, .deletedOnServer, .folderKeptBack, .nameTaken, .diskFull, .temporary: "This could not be read yet. The app will try again."
             case .storageFull, .serverUnreachable, .signInRequired, .missing: reason(for: "")
         }
     }

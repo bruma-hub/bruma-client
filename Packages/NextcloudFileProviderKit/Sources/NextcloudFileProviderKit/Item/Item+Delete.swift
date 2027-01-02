@@ -179,6 +179,22 @@ public extension Item {
             return refusalAtHoldingPath()
         }
 
+        // An app that saves can keep the new file back under an ignored pattern and then delete the old one.
+        let keptBack = trashing ? [:] : dbManager.keptBackNames(for: metadata, ignoredFiles: ignoredFiles)
+        if !keptBack.isEmpty {
+            logger.info("Not deleting an item whose replacement an ignored pattern keeps on this Mac.", [.item: ocId, .name: filename])
+            do {
+                try dbManager.askAboutRefusedDeletion(of: metadata, situation: .deletedHereKeptBack)
+            } catch {
+                logger.error("Could not record why an item is not deleted.", [.item: ocId, .error: error])
+                return ErrorPolicy.error(for: .database)
+            }
+            // Only once the question is stored: until then the repeated deletion must be refused too.
+            dbManager.forgetKeptBack(keptBack)
+            return NSError.fileProviderErrorForRejectedDeletion(of: self)
+        }
+        dbManager.noteVacated(metadata, ignoredFiles: ignoredFiles)
+
         var serverFileNameUrl = metadata.remotePath()
 
         guard serverFileNameUrl != "" else {

@@ -13,6 +13,11 @@ enum PausedRead {
     static func isRefusal(_ error: (any Error)?) -> Bool {
         (error as NSError?)?.userInfo[key] as? Bool == true
     }
+
+    /// Without the mark, which means nothing outside this extension.
+    static func forSystem(_ error: any Error) -> any Error {
+        isRefusal(error) ? NSFileProviderError(.serverUnreachable) : error
+    }
 }
 
 public extension FileProviderExtension {

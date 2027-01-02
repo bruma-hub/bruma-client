@@ -78,6 +78,9 @@ public extension Item {
             requestItem: requestItem,
             exclusionMarkerWriter: exclusionMarkerWriter
         )
+        if request.changesPlace {
+            dbManager.noteVacated(metadata, ignoredFiles: ignoredFiles)
+        }
         let (item, failure) = await carryOut(request, in: context)
         guard let failure else { return (item, nil) }
         return await (item, answerUnlessDeletedOnServer(failure, request, in: context))
@@ -87,7 +90,7 @@ public extension Item {
         if let answer = await answerDiscardedEdit(of: request.target, contents: request.changesContents ? request.contents : nil, in: context) { return answer }
         if let answer = await uploadAgainIfAllowed(request, in: context) { return answer }
         switch request.kind(
-            isIgnored: isIgnored(metadata.remotePath(), in: context),
+            isIgnored: staysIgnored(request, in: context),
             // Unknown is taken for excluded.
             isExcludedFromSync: (try? context.dbManager.excludedFromSyncMarkerExists(ocId: metadata.ocId)) != false
         ) {
@@ -128,7 +131,14 @@ public extension Item {
     }
 
     private func isIgnored(_ remotePath: String, in context: ModificationContext) -> Bool {
-        account.filesRootRelativePath(for: remotePath).map { context.ignoredFiles?.isExcluded($0) ?? false } ?? false
+        account.filesRootRelativePath(for: remotePath).map { context.ignoredFiles?.keepsBack($0, in: context.dbManager) ?? false } ?? false
+    }
+
+    /// Whether an item the server never had stays ignored: not if it gets a name or folder that is not, or the place of an item of the server.
+    private func staysIgnored(_ request: ModificationRequest, in context: ModificationContext) -> Bool {
+        guard isIgnored(metadata.remotePath(), in: context) else { return false }
+        guard request.changesPlace, case let .success(destination) = destination(of: request, in: context) else { return true }
+        return isIgnored(destination.remotePath, in: context)
     }
 
     private func changeOnServer(_ request: ModificationRequest, in context: ModificationContext) async -> (Item?, Error?) {
@@ -209,6 +219,10 @@ public extension Item {
             default:
                 // macOS only names folders it received from here, so the row should exist.
                 guard let folder = context.dbManager.directoryMetadata(ocId: parent.rawValue) else {
+                    if context.dbManager.isKeptBackFolder(parent.rawValue) {
+                        logger.info("Not moving an item into a folder that an ignored pattern keeps on this Mac.", [.item: itemIdentifier, .name: request.target.filename])
+                        return .failure(ErrorPolicy.intoKeptBackFolder)
+                    }
                     logger.error("Not modifying item, could not find metadata for target parentItemIdentifier \"\(parent.rawValue)\"!", [.item: self])
                     // Reporting the item as missing would make macOS delete it, although only its folder is unknown.
                     return .failure(ErrorPolicy.error(for: .awaitingListing))

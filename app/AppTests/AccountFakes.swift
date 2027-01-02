@@ -88,6 +88,35 @@ final class FakePasswords: PasswordStore {
     }
 }
 
+/// Heard by whoever listens now, on a stream of their own. What nobody heard waits for the next listener.
+final class Announcements<Element: Sendable>: Sendable {
+    private struct State {
+        var listeners: [UUID: AsyncStream<Element>.Continuation] = [:]
+        var unheard: [Element] = []
+    }
+
+    private let state = Mutex(State())
+
+    func stream() -> AsyncStream<Element> {
+        let (stream, continuation) = AsyncStream.makeStream(of: Element.self)
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.listeners[id] = nil } }
+        state.withLock { state in
+            state.listeners[id] = continuation
+            state.unheard.forEach { continuation.yield($0) }
+            state.unheard = []
+        }
+        return stream
+    }
+
+    func send(_ element: Element) {
+        state.withLock { state in
+            if state.listeners.isEmpty { state.unheard.append(element) }
+            state.listeners.values.forEach { $0.yield(element) }
+        }
+    }
+}
+
 final class FakeFolders: FolderService {
     struct State {
         var enabled: [UUID: Bool] = [:]
@@ -144,8 +173,8 @@ final class FakeFolders: FolderService {
     let journal: Journal
     let state = Mutex(State())
     private let stream = AsyncStream.makeStream(of: Void.self)
-    private let pendingStream = AsyncStream.makeStream(of: Void.self)
-    private let transferStream = AsyncStream.makeStream(of: TransferProgress?.self)
+    private let pendingAnnouncements = Announcements<Void>()
+    private let transferAnnouncements = Announcements<TransferProgress?>()
     init(journal: Journal) { self.journal = journal }
 
     var ids: Set<UUID> { state.withLock { Set($0.enabled.keys) } }
@@ -232,8 +261,8 @@ final class FakeFolders: FolderService {
         if announcing { announcePendingItems() }
     }
 
-    func announcePendingItems() { pendingStream.continuation.yield() }
-    func setTransfers(_ transfers: TransferProgress?) { transferStream.continuation.yield(transfers) }
+    func announcePendingItems() { pendingAnnouncements.send(()) }
+    func setTransfers(_ transfers: TransferProgress?) { transferAnnouncements.send(transfers) }
 
     func pendingItems(of _: AccountFolder) async throws -> PendingItems {
         let (pending, isRefused, wait) = state.withLock {
@@ -245,7 +274,7 @@ final class FakeFolders: FolderService {
         return pending
     }
 
-    func pendingItemChanges() -> AsyncStream<Void> { pendingStream.stream }
+    func pendingItemChanges() -> AsyncStream<Void> { pendingAnnouncements.stream() }
     func states(ofItemsAt paths: [String], in _: AccountFolder) async throws -> [String: ReportedItemState] {
         let (states, isRefused, wait) = state.withLock { ($0.reportedItems, $0.refusesToFindItems, $0.whileFindingItems) }
         await wait?()
@@ -253,7 +282,7 @@ final class FakeFolders: FolderService {
         return Dictionary(uniqueKeysWithValues: paths.map { ($0, states[$0] ?? .excluded) })
     }
 
-    func transfers(of _: AccountFolder) -> AsyncStream<TransferProgress?> { transferStream.stream }
+    func transfers(of _: AccountFolder) -> AsyncStream<TransferProgress?> { transferAnnouncements.stream() }
     func clearRetries() { state.withLock { $0.retries = [] } }
     func retryItems(of _: AccountFolder, waitingFor errors: [NSFileProviderError.Code]) async -> Bool {
         state.withLock {
@@ -507,6 +536,12 @@ final class FakePush: Sendable {
     private(set) var withdrawn: [UUID] = []
     private(set) var revealed: [String] = []
     private(set) var notThere: [(name: String, browser: URL?)] = []
+    private(set) var attention: [Attention] = []
+
+    func notify(_ attention: Attention) async -> AnnounceResult {
+        if result == .told { self.attention.append(attention) }
+        return result
+    }
 
     var titles: [String] { announced.map(\.title) }
 
@@ -545,6 +580,10 @@ final class FakePush: Sendable {
         await whileAsking?()
         if rejectsRequest { throw Refused() }
         if let answer { state = answer }
+    }
+
+    func deliver(_ attention: Attention) async throws {
+        delivered.append(attention.identifier)
     }
 
     func deliver(_ notice: ShareNotice) async throws {
@@ -608,6 +647,13 @@ final class SavedDeletionWarning: Sendable {
 
     init(journal: Journal) { self.journal = journal }
 
+    /// Every list of ignored patterns the engine got, alone or before an account.
+    private(set) var ignoreLists: [[String]] = []
+
+    func ignore(_ patterns: [String]) {
+        if isLinked { ignoreLists.append(patterns) }
+    }
+
     func connect() async throws {
         connects += 1
         isLinked = false
@@ -618,8 +664,9 @@ final class SavedDeletionWarning: Sendable {
         if let activity { onActivity(activity) }
     }
 
-    func configure(_ credentials: EngineCredentials, ignoring _: [String]) async throws {
+    func configure(_ credentials: EngineCredentials, ignoring patterns: [String]) async throws {
         guard isLinked else { throw EngineError.notConnected }
+        ignoreLists.append(patterns)
         journal.note("configure")
         if configured.isEmpty { warningsBeforeConfiguring = warnings }
         configured.append(credentials)
@@ -969,6 +1016,7 @@ final class SavedDeletionWarning: Sendable {
     let push = FakePush()
     let savedKeepsChanges = SavedKeepsChanges()
     var isSavedPaused = false
+    var toldAttention: Set<String> = []
     var now = Date(timeIntervalSinceReferenceDate: 0)
     var keepsChangesOnWipe: Bool {
         get { savedKeepsChanges.value }
@@ -994,6 +1042,7 @@ final class SavedDeletionWarning: Sendable {
     }
 
     let warning = SavedDeletionWarning()
+    var addedPatterns: [String] = []
     var fileURL: URL { directory.appending(path: "Accounts.json") }
     var store: AccountStore { AccountStore(fileURL: fileURL) }
     var accountsToRevoke: AccountStore { AccountStore(fileURL: directory.appending(path: "AccountsToRevoke.json")) }
@@ -1023,6 +1072,7 @@ final class SavedDeletionWarning: Sendable {
             },
             sleep: { [clock] in await clock.sleep($0) },
             sleepBetweenServerChecks: { [checkClock] in await checkClock.sleep($0) },
+            savedAddedPatterns: { [self] in addedPatterns }, saveAddedPatterns: { [self] in addedPatterns = $0 },
             savedDeletionWarning: { [warning] in warning.value },
             saveDeletionWarning: { [warning] in warning.value = $0 },
             wipes: wipes, keepsChangesOnWipe: { [savedKeepsChanges] in savedKeepsChanges.value },
@@ -1032,7 +1082,7 @@ final class SavedDeletionWarning: Sendable {
             openPushSocket: { [push] _ throws(ServerError) in push.open() },
             systemSleep: { [push] in push.systemSleep() },
             sleepForPush: { [pushClock] in await pushClock.sleep($0) }, pushJitter: { 1 },
-            seenShares: seenShares, notifier: notifier,
+            seenShares: seenShares, notifier: notifier, savedAttention: { [self] in toldAttention }, saveAttention: { [self] in toldAttention = $0 },
             sleepBetweenShareSearches: { [shareClock] in await shareClock.sleep($0) },
             sleepBeforeLookingAgain: { [lookClock] in await lookClock.sleep($0) },
             savedIsPaused: { [self] in isSavedPaused }, saveIsPaused: { [self] in isSavedPaused = $0 },

@@ -28,11 +28,13 @@ report() {
   echo "=== $part (exit $status)"
   grep -E '✘|error:|Test Case .* failed|Test run with|Executed [0-9]+ tests' "$log" | cut -c1-500 | tail -80
   [ "$status" != 142 ] || { echo 'Out of time. The last lines about tests:'; grep -aE '^(◇|✔|✘) |^Test Case' "$log" | cut -c1-200 | tail -15; }
-  sh "$GITHUB_WORKSPACE/summarize-tests.sh" "$log"
+  local complete=0
+  sh "$GITHUB_WORKSPACE/summarize-tests.sh" "$log" || complete=1
   # Last and by themselves, because what the tests log can push them out of the lines above.
   grep -aE '✘ (Test|Suite) .*(recorded an issue|failed after)|Test Case .* failed' "$log" | cut -c1-500 | tail -40
   # xcodebuild also succeeds when a filter matches no test.
   grep -qE 'Test run with [1-9][0-9]* tests' "$log" || { echo 'No test ran.'; return 1; }
+  [ "$complete" = 0 ] || return 1
   return "$status"
 }
 

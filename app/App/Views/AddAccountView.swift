@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import ClientCore
-import OSLog
-import ServiceManagement
 import SwiftUI
 
 struct AddAccountActions {
@@ -27,6 +25,8 @@ struct AddAccountView: View {
     /// Nil where the question is not asked.
     var opensAtLogin: Binding<Bool>?
     var canOpenAtLogin = true
+    /// Nil where the question is not asked.
+    var showsMenuBar: Binding<Bool>?
     var actions = AddAccountActions()
 
     var body: some View {
@@ -93,6 +93,9 @@ struct AddAccountView: View {
         if let opensAtLogin {
             Toggle("Open at login", isOn: opensAtLogin).disabled(!canOpenAtLogin)
         }
+        if let showsMenuBar {
+            Toggle("Show in menu bar", isOn: showsMenuBar)
+        }
         HStack {
             Spacer()
             Button("Show in Finder", action: actions.showInFinder)
@@ -123,24 +126,20 @@ struct AddAccountWindow: View {
     let model: AppModel
     let flow: AddAccountModel
     let request: AddAccountRequest
+    let login: LoginItem
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var preparedRequest: Int?
     @State private var preparedSignIn: UUID?
-    @State private var opensAtLogin = Self.canOpenAtLogin
-
-    // A Debug build would register the path it was built at, and a test copy would start with the Mac.
-    #if DEBUG
-        private static let canOpenAtLogin = false
-    #else
-        private static let canOpenAtLogin = true
-    #endif
+    @State private var opensAtLogin = true
+    @AppStorage(LaunchWindows.menuBarKey) private var showsMenuBar = true
 
     var body: some View {
         @Bindable var flow = flow
         AddAccountView(
             step: step, address: $flow.address, message: flow.message, isServerFixed: flow.isServerFixed,
-            canOpenBrowser: flow.canOpenBrowser, isThrottled: flow.isThrottled, opensAtLogin: asksAboutLogin ? $opensAtLogin : nil,
-            canOpenAtLogin: Self.canOpenAtLogin, actions: AddAccountActions(
+            canOpenBrowser: flow.canOpenBrowser, isThrottled: flow.isThrottled, opensAtLogin: asksAboutLogin ? Binding(get: { login.isAvailable && opensAtLogin }, set: { opensAtLogin = $0 }) : nil,
+            canOpenAtLogin: login.isAvailable,
+            showsMenuBar: asksAboutLogin ? $showsMenuBar : nil, actions: AddAccountActions(
                 submit: { flow.submit() }, openBrowserAgain: { flow.openBrowserAgain() },
                 openFinder: { showInFinder() },
                 showInFinder: {
@@ -207,14 +206,7 @@ struct AddAccountWindow: View {
 
     /// However the window is closed after the account was added, the box the user saw counts.
     private func registerAtLogin() {
-        if step == .finished, Self.canOpenAtLogin, asksAboutLogin, opensAtLogin {
-            do {
-                try SMAppService.mainApp.register()
-            } catch {
-                Logger(subsystem: Bundle.main.bundleIdentifier ?? "", category: "AddAccount")
-                    .error("Could not register to open at login: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
-            }
-        }
+        if step == .finished, asksAboutLogin, opensAtLogin { login.set(true) }
     }
 
     private func close() {

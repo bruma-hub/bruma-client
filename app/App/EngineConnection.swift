@@ -35,6 +35,8 @@ extension NSFileProviderService: EngineService {}
     func connect() async throws
     /// Does nothing without a connection.
     func warnBeforeDeleting(_ warning: DeletionWarning)
+    /// Does nothing without a connection.
+    func ignore(_ patterns: [String])
     func configure(_ credentials: EngineCredentials, ignoring patterns: [String]) async throws
     func isAlive() async -> Bool
     func signalChanges() async -> Bool
@@ -218,6 +220,10 @@ extension NSFileProviderService: EngineService {}
 
     func warnBeforeDeleting(_ warning: DeletionWarning) {
         identifiedService(for: "warnBeforeDeleting")?.setDeletionWarningLimit(warning.rawValue)
+    }
+
+    func ignore(_ patterns: [String]) {
+        identifiedService(for: "ignore")?.setIgnoreList(patterns)
     }
 
     /// Everything the engine tried that is still not synced, and its questions; nil if the engine cannot tell.
@@ -657,6 +663,7 @@ private extension EngineFacts {
             case .neverDownloaded: "never downloaded"
             case .unconfirmedUpload: "upload not confirmed"
             case .deletedOnServer: "deleted on the server"
+            case .keptBackFolder: "folder not uploaded"
             @unknown default: "unknown error"
         }
     }
@@ -685,6 +692,7 @@ private extension QueueItem {
             state: operation.waitingSince.map { .waiting(since: $0) } ?? .inProgress, kind: kind, canCancel: operation.canBeCancelled,
             transferred: operation.totalBytes > 0 ? TransferredBytes(completed: operation.completedBytes, total: operation.totalBytes) : nil
         )
+        isNewFolder = kind == .change && operation.operation == .create
     }
 }
 
@@ -729,6 +737,7 @@ private extension Question.Situation {
             case .changedOnBothSides, .foundDifferent:
                 question.keptCopy.map { .changedOnBothSides(Question.Copy($0, isFoundDifferent: question.situation == .foundDifferent)) } ?? .refused
             case .deletedHereChangedThere: .deletedHereChangedThere
+            case .deletedHereKeptBack: .deletedHereKeptBack
             case .folderHoldsUnsentChanges: .folderHoldsUnsentChanges
             case .fileDeletedThere: .fileDeletedThere
             case .folderDeletedThere: .folderDeletedThere
@@ -779,6 +788,7 @@ private extension SyncFailure {
             case .permanent: .refused
             case .unconfirmedUpload: .unconfirmedUpload
             case .deletedOnServer: .deletedOnServer
+            case .keptBackFolder: .folderKeptBack
             case .nameTaken: .nameTaken
             case .folderMissing: .missing
             case .temporary: .temporary

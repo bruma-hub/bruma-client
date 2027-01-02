@@ -469,14 +469,16 @@ struct EngineConnectionTests {
         peer.state.withLock {
             $0.pendingActions = PendingActions(operations: [
                 operation("0", .fetch, .download, since: nil), operation("1", .create, .upload, since: nil), operation("2", .modify, .upload), operation("3", .delete, .deletion),
-                operation("4", .modify, .deletion), operation("5", .modify, .change, canBeCancelled: false),
+                operation("4", .modify, .deletion), operation("5", .modify, .change, canBeCancelled: false), operation("7", .create, .change, canBeCancelled: false),
             ], cancelledUploads: [CancelledUpload(itemIdentifier: "6", name: "b.txt", path: nil, revision: 8, date: date)], questions: [])
         }
         func item(_ id: String, _ kind: QueueItem.Kind, _ state: QueueItem.State = .waiting(since: date), canCancel: Bool = true) -> QueueItem {
             QueueItem(id: id, name: "a.txt", path: id == "2" ? "a.txt" : "Docs/a.txt", state: state, kind: kind, canCancel: canCancel)
         }
+        var newFolder = item("7", .change, canCancel: false)
+        newFolder.isNewFolder = true
         #expect(try await connection.changes() == [
-            item("1", .upload, .inProgress), item("2", .upload), item("3", .deletion(toTrash: false)), item("4", .deletion(toTrash: true)), item("5", .change, canCancel: false),
+            item("1", .upload, .inProgress), item("2", .upload), item("3", .deletion(toTrash: false)), item("4", .deletion(toTrash: true)), item("5", .change, canCancel: false), newFolder,
         ])
         let onlyHere = OnlyHere(id: "6", name: "b.txt", path: "b.txt", revision: 8, date: date)
         #expect(try await connection.onlyHere() == [onlyHere])

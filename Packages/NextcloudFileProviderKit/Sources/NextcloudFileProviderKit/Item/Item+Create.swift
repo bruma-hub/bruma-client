@@ -332,7 +332,7 @@ public extension Item {
     }
 
     /// The server's item at a path where the database knows one, or `nil`. Only a known one costs a request.
-    private static func synchronizedItem(
+    static func synchronizedItem(
         at remotePath: String,
         parentItemMetadata: SendableItemMetadata?,
         account: Account,
@@ -504,6 +504,10 @@ public extension Item {
         if itemTemplate.isBundleOrPackage {
             logger.info("Refusing to sync bundle or package because this is not supported.", [.name: itemTemplate.filename])
             reportExclusion(isOnIgnoreList ? .ignored : .bundle)
+            if isOnIgnoreList {
+                dbManager.noteKeptBack(relativePath, ignoredFiles: ignoredFiles, offeredWithDate: itemTemplate.contentModificationDate ?? nil)
+                if itemTemplateIsFolder { dbManager.noteKeptBackFolder(tempId) }
+            }
 
             return await Item.createIgnored(basedOn: itemTemplate, parentItemRemotePath: parentItemRemotePath, contents: url, account: account, remoteInterface: remoteInterface, progress: progress, dbManager: dbManager, log: log)
         }
@@ -526,7 +530,8 @@ public extension Item {
             )
         }
 
-        var isExcluded = isOnIgnoreList
+        // A pattern does not keep back what takes the place of an item the server had.
+        var isExcluded = ignoredFiles?.keepsBack(relativePath, in: dbManager) ?? false
         if isOnIgnoreList, !parentIsParked {
             // The ignore list only keeps new items from being uploaded. What the server already has at this path is synchronized.
             let remotePath = parentItemRemotePath + "/" + itemTemplate.filename
@@ -537,6 +542,8 @@ public extension Item {
                     isExcluded = false
                 case let .success(existing?):
                     logger.info("The server already has another item at the path of an ignored one.", [.item: tempId, .url: remotePath])
+                    // An app can be saving, and delete the server's file next.
+                    dbManager.noteKeptBack(relativePath, ignoredFiles: ignoredFiles)
                     return (nil, NSFileProviderError.collision(with: existing, parentItemIdentifier: parentItemIdentifier, dbManager: dbManager, remoteInterface: remoteInterface, log: log))
                 case let .failure(error):
                     return (nil, error.errorKeepingItem ?? ErrorPolicy.error(for: .unexpectedReply))
@@ -545,6 +552,8 @@ public extension Item {
 
         guard !isExcluded else {
             reportExclusion(.ignored)
+            dbManager.noteKeptBack(relativePath, ignoredFiles: ignoredFiles, offeredWithDate: itemTemplate.contentModificationDate ?? nil)
+            if itemTemplateIsFolder { dbManager.noteKeptBackFolder(tempId) }
 
             return await Item.createIgnored(
                 basedOn: itemTemplate,

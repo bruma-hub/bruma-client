@@ -387,6 +387,7 @@ public struct Report: Equatable, Identifiable, Sendable {
                 case .refused: "refused"
                 case .changedOnBothSides: "changed on both sides"
                 case .deletedHereChangedThere: "deleted here, changed on the server"
+                case .deletedHereKeptBack: "deleted here, replacement ignored"
                 case .folderHoldsUnsentChanges: "folder holds changes which were not uploaded"
                 case .fileDeletedThere: "changed here, deleted on the server"
                 case .folderDeletedThere: "changed here, folder deleted on the server"

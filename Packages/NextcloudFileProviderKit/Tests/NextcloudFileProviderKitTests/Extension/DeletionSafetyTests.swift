@@ -7,6 +7,7 @@ import Foundation
 import GRDB
 @testable import NextcloudFileProviderKit
 import NextcloudFileProviderKitMocks
+import NextcloudFileProviderXPC
 import os
 import Testing
 
@@ -52,6 +53,14 @@ private extension UnknownItemFixture {
                 contents: url,
                 options: options,
                 request: NSFileProviderRequest()
+            ) { item, _, _, error in answer(Answer(item: item as? Item, error: error)) }
+        }
+    }
+
+    func createFolder(_ name: String, in parent: String = NSFileProviderItemIdentifier.rootContainer.rawValue) async throws -> Answer {
+        await Self.waitForAnswer { answer in
+            _ = provider.createItem(
+                basedOn: ItemTemplate("template-" + name, name, in: .init(parent), contentType: .folder), fields: [.filename], contents: nil, request: NSFileProviderRequest()
             ) { item, _, _, error in answer(Answer(item: item as? Item, error: error)) }
         }
     }
@@ -123,6 +132,11 @@ private extension UnknownItemFixture {
 
     func ignore(_ patterns: String...) {
         provider.ignoredFiles = IgnoredFilesMatcher(ignoreList: patterns, log: FileProviderLogMock())
+    }
+
+    func questions() async throws -> [PendingQuestion] {
+        let actions: PendingActions? = await Self.waitForAnswer { answer in provider.getPendingActions { answer($0) } }
+        return try #require(actions).questions
     }
 
     var deletions: Int {
@@ -1444,6 +1458,185 @@ extension BlockSyncTests {
 
         #expect(answer.error == nil)
         #expect(answer.item?.itemIdentifier.rawValue == folderID)
+    }
+
+    // MARK: - Saves of synchronized files with an ignored name
+
+    enum Leaving: CaseIterable {
+        case renamedAway, deleted, trashed
+    }
+
+    @Test(arguments: Leaving.allCases)
+    func whatTakesThePlaceOfAnIgnoredServerFileIsUploaded(removal: Leaving) async throws {
+        var fixture = UnknownItemFixture(offersTrash: true)
+        defer { fixture.finish() }
+        // The user adds the pattern after the file is synchronized.
+        try await fixture.browse()
+        fixture.ignore("*.txt")
+
+        switch removal {
+            case .renamedAway: #expect(try await fixture.modify(to: "Report.txt~", fields: [.filename]).error == nil)
+            case .deleted: #expect(await fixture.delete(version: "v1").error == nil)
+            case .trashed: #expect(try await fixture.moveToTrash(version: "v1").error == nil)
+        }
+        // The extension can end in between.
+        fixture = try UnknownItemFixture(restarting: fixture)
+        let saved = try await fixture.createFile("Report.txt", contents: Data("new".utf8))
+
+        #expect(saved.error == nil)
+        #expect(fixture.server["Folder/Report.txt"]?.contents == Data("new".utf8))
+        // The place is taken again, so a further item of the name does not take anyone's place.
+        #expect(try await fixture.createFile("Report.txt", contents: Data("more".utf8)).code == .filenameCollision)
+        let item = try #require(saved.item)
+        let version = try #require(String(data: item.itemVersion.contentVersion, encoding: .utf8))
+        #expect(await fixture.delete(item.itemIdentifier.rawValue, version: version).code == .deletionRejected)
+    }
+
+    /// The temporary folder of an app can be another one, and the old folder is renamed away first.
+    @Test func whatIsSavedIntoAFolderThatTookThePlaceOfAnotherIsUploaded() async throws {
+        let fixture = UnknownItemFixture()
+        defer { fixture.finish() }
+        try await fixture.browse()
+        fixture.ignore("*.txt")
+        let root = NSFileProviderItemIdentifier.rootContainer.rawValue
+
+        #expect(try await fixture.modify(folderID, to: "Folder~", in: root, fields: [.filename], baseVersion: "folder-1").error == nil)
+        let folder = try await fixture.createFolder("Folder")
+        let saved = try await fixture.createFile("Report.txt", contents: Data("new".utf8), in: #require(folder.item?.itemIdentifier.rawValue))
+
+        #expect(saved.error == nil)
+        #expect(fixture.server["Folder/Report.txt"]?.contents == Data("new".utf8))
+    }
+
+    /// A file the server never had, as a temporary one an app wrote while its name was ignored.
+    @Test(arguments: [false, true])
+    func aNeverUploadedItemMovedToThePathOfAServerFileDoesNotEndThatFile(isVacated: Bool) async throws {
+        let fixture = UnknownItemFixture()
+        defer { fixture.finish() }
+        try await fixture.browse()
+        fixture.ignore("*.txt", "*.tmp")
+        var temporary = SendableItemMetadata(ocId: "local", fileName: "save.tmp", account: fixture.server.account)
+        temporary.serverUrl = fixture.server.account.davFilesUrl + "/Folder"
+        temporary.uploaded = false
+        temporary.downloaded = true
+        temporary.etag = ""
+        fixture.manager.addItemMetadata(temporary)
+        if isVacated {
+            #expect(await fixture.delete(version: "v1").error == nil)
+        }
+
+        let moved = try await fixture.modify("local", to: "Report.txt", fields: [.filename, .contents], contents: Data("new".utf8), baseVersion: "")
+
+        if isVacated {
+            #expect(moved.error == nil)
+            #expect(fixture.server["Folder/Report.txt"]?.contents == Data("new".utf8))
+        } else {
+            #expect(moved.code == .filenameCollision)
+            #expect(fixture.server["Folder/Report.txt"]?.contents == Data("server".utf8))
+        }
+    }
+
+    enum KeptBackOrder: CaseIterable {
+        /// The new file gets the old one's name while that is still there.
+        case sameName
+        /// A new folder with the file replaces the old folder.
+        case otherFolder
+    }
+
+    /// Nothing tells these from a wish to delete, so the server keeps the file and the user is asked.
+    @Test(arguments: KeptBackOrder.allCases)
+    func aDeletionWhoseReplacementWasKeptBackIsRefusedOnce(order: KeptBackOrder) async throws {
+        var fixture = UnknownItemFixture()
+        defer { fixture.finish() }
+        try await fixture.browse()
+        fixture.ignore("*.txt")
+
+        switch order {
+            case .sameName:
+                #expect(try await fixture.createFile("Report.txt", contents: Data("new".utf8)).code == .filenameCollision)
+                #expect(try await fixture.createFile("Report 2.txt", contents: Data("new".utf8)).code == .excludedFromSync)
+            case .otherFolder:
+                let folder = try await fixture.createFolder("Saving")
+                let created = try await fixture.createFile("Report.txt", contents: Data("new".utf8), in: #require(folder.item?.itemIdentifier.rawValue))
+                #expect(created.code == .excludedFromSync)
+        }
+        fixture = try UnknownItemFixture(restarting: fixture)
+        let identifier = order == .sameName ? reportID : folderID
+        let version = order == .sameName ? "v1" : "folder-1"
+
+        #expect(await fixture.delete(identifier, version: version).code == .deletionRejected)
+        #expect(fixture.deletions == 0)
+        #expect(try await fixture.questions().map(\.situation) == [.deletedHereKeptBack])
+        #expect(await fixture.delete(identifier, version: version).error == nil, "Deleting again is meant.")
+    }
+
+    @Test func whatIsNotedAtTheSameTimeIsAllKept() {
+        let fixture = UnknownItemFixture()
+        defer { fixture.finish() }
+        let manager = fixture.manager
+
+        DispatchQueue.concurrentPerform(iterations: 200) { index in
+            manager.noteKeptBack("a\(index).txt", ignoredFiles: nil)
+            manager.noteKeptBackFolder("folder\(index)")
+        }
+
+        #expect(manager.domainDefaults.keptBackNames.count == 200)
+        #expect(manager.domainDefaults.keptBackFolders.count == 200)
+    }
+
+    /// macOS offers excluded items again after each connection.
+    @Test func anOfferThatIsRepeatedDoesNotRefuseAnotherDeletion() async throws {
+        var fixture = UnknownItemFixture()
+        defer { fixture.finish() }
+        try await fixture.browse()
+        fixture.ignore("*.txt")
+        let other = try await fixture.createFolder("Other")
+        let folder = try #require(other.item?.itemIdentifier.rawValue)
+        #expect(try await fixture.createFile("Report.txt", contents: Data("local".utf8), in: folder).code == .excludedFromSync)
+        #expect(await fixture.delete(version: "v1").code == .deletionRejected)
+        #expect(await fixture.delete(version: "v1").error == nil)
+        fixture.server["Folder/Report.txt"] = .init(number: 45, etag: "t", contents: Data("theirs".utf8))
+        try await fixture.list("Folder")
+
+        fixture = try UnknownItemFixture(restarting: fixture)
+        #expect(try await fixture.createFile("Report.txt", contents: Data("local".utf8), in: folder).code == .excludedFromSync)
+
+        #expect(await fixture.delete(UnknownItemFixture.identifier(45), version: "t").error == nil)
+    }
+
+    /// Apps and the Finder make hidden files by themselves, but a pattern of the user names the user's files.
+    @Test(arguments: [false, true])
+    func aHiddenFileIsProtectedIfTheUserNamedIt(isOwn: Bool) async throws {
+        let fixture = UnknownItemFixture()
+        defer { fixture.finish() }
+        fixture.server["Folder/.env"] = .init(number: 45, etag: "t", contents: Data("server".utf8))
+        try await fixture.browse()
+        if isOwn {
+            fixture.ignore(".env", "#own:.env")
+        } else {
+            fixture.ignore(".env")
+        }
+        let new = try await fixture.createFolder("New")
+        #expect(try await fixture.createFile(".env", contents: Data("new".utf8), in: #require(new.item?.itemIdentifier.rawValue)).code == .excludedFromSync)
+
+        let answer = await fixture.delete(folderID, version: "folder-1")
+
+        #expect(answer.code == (isOwn ? .deletionRejected : nil))
+    }
+
+    @Test func aSynchronizedFileIsNotMovedIntoAFolderThatStaysHere() async throws {
+        let fixture = UnknownItemFixture()
+        defer { fixture.finish() }
+        try await fixture.browse()
+        fixture.ignore("build")
+        #expect(try await fixture.createFolder("build").code == .excludedFromSync)
+
+        let moved = try await fixture.modify(to: "Report.txt", in: "template-build", fields: [.parentItemIdentifier])
+
+        #expect(moved.code == .cannotSynchronize)
+        #expect(((moved.error as NSError?)?.userInfo[NSUnderlyingErrorKey] as? CocoaError)?.code == .fileWriteInvalidFileName)
+        #expect(fixture.server["Folder/Report.txt"]?.contents == Data("server".utf8))
+        #expect(fixture.deletions == 0)
     }
 
     // MARK: - How apps save

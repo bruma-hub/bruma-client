@@ -97,7 +97,9 @@ struct ShareView: View {
 
     private func linkSection(_ info: ShareSheetInfo) -> some View {
         Section {
-            if let link = Binding($model.newLink) {
+            if model.newLink != nil {
+                // Not `Binding($model.newLink)`, which traps when it is read after the link was created or cancelled.
+                let link = $model.linkForm
                 if info.linkEditingAllowed { Toggle("Allow editing", isOn: link.allowsEditing) }
                 SecureField("Password", text: link.password)
                     .onSubmit { Task { await model.createLink() } }

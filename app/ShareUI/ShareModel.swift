@@ -197,6 +197,14 @@ struct ShareEdit: Equatable {
 
     // MARK: - New shares
 
+    /// What the form of a new link shows and changes. SwiftUI can still read it after the form is gone, and what it writes then is dropped.
+    var linkForm: ShareEdit {
+        get { newLink ?? ShareEdit(allowsEditing: false, expires: false, expiry: expiryRange.lowerBound) }
+        set {
+            if newLink != nil { newLink = newValue }
+        }
+    }
+
     /// Creates the link at once, unless the server wants something entered first.
     func startNewLink() async {
         guard let info, info.linkAllowed else { return }

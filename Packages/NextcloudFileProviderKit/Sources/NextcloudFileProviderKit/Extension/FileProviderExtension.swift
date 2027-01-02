@@ -72,6 +72,10 @@ import OSLog
     var requestContents: @Sendable (NSFileProviderItemIdentifier) async throws -> Void
     /// Has macOS send where an item is, with its contents if it is a file and this Mac has them.
     var requestItem: @Sendable (NSFileProviderItemIdentifier, _ isFolder: Bool) async throws -> Void
+    /// Has macOS send again what it was told to repeat. See ``noteChangeAnswer(_:of:)``.
+    var requestRepeat: @Sendable (NSFileProviderItemIdentifier) async throws -> Void
+    var waitBeforeRepeat: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    let repeatedRequests = RepeatedRequests()
     /// Reads a file in the user's folder.
     var readContents: @Sendable (NSFileProviderItemIdentifier) async -> Void
     /// How far reading a file got whose contents macOS did not offer.
@@ -197,7 +201,8 @@ import OSLog
     /// Since it's not desirable to cancel a long recursive enumeration half-way through, we do the
     /// fast enumeration by default. We prompt the user on the client side to run a proper, full
     /// enumeration if they want for safety.
-    var config: FileProviderDomainDefaults
+    /// Constant, because the observer of `blockSync` reads it while a setter of it is still running.
+    let config: FileProviderDomainDefaults
 
     /// The HTTP cache and NextcloudKit's logger are configured once per process. A process hosts one extension per domain. The static initialiser runs once, before the first instance logs through it.
     ///
@@ -293,6 +298,11 @@ import OSLog
                 try await manager.requestModification(of: .parentItemIdentifier, forItemWithIdentifier: identifier)
             }
         }
+        requestRepeat = { identifier in
+            guard let manager else { throw NSFileProviderError(.providerNotFound) }
+            // Changes nothing about the item: macOS sends the date with whatever still waits.
+            try await manager.requestModification(of: .lastUsedDate, forItemWithIdentifier: identifier)
+        }
         readContents = { [locateItem] identifier in
             guard let url = try? await locateItem(identifier) else { return }
             await withCheckedContinuation { continuation in
@@ -336,6 +346,7 @@ import OSLog
         listener.invalidate()
         connectionsLock.withLock { connections }.forEach { $0.invalidate() }
         createUploadJournalCleanup.invalidate()
+        repeatedRequests.endAll()
         blockSyncObservation?.invalidate()
         blockSyncObservation = nil
         failureLog.stopObserving()
@@ -708,8 +719,12 @@ import OSLog
         contents newContents: URL?,
         options: NSFileProviderModifyItemOptions = [],
         request: NSFileProviderRequest,
-        completionHandler: @Sendable @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void
+        completionHandler respond: @Sendable @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void
     ) -> Progress {
+        let completionHandler: @Sendable (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void = { [weak self, identifier = item.itemIdentifier] result, pending, fetches, error in
+            self?.noteChangeAnswer(error, of: identifier)
+            respond(result, pending, fetches, error)
+        }
         // Only what macOS calls an edit is one.
         let offeredContents = changedFields.contains(.contents) ? newContents : nil
         // An item was modified on disk, process the item's modification
@@ -722,6 +737,13 @@ import OSLog
             forgetSyncedContents(ofOffered: item.itemIdentifier)
         }
         guard !blockSync else {
+            // The server gets nothing of a date or a tag, nor anything of the folder itself or its Trash, so nothing waits.
+            let isForTheServer = !changedFields.isDisjoint(with: [.contents, .filename, .parentItemIdentifier])
+                && item.itemIdentifier != .rootContainer && item.itemIdentifier != .trashContainer
+            if !changedFields.isEmpty, !isForTheServer {
+                completionHandler(item, [], false, nil)
+                return Progress()
+            }
             logger.info("Not modifying item because synchronization is blocked.", [.item: item.itemIdentifier])
             let error = NSFileProviderError(.serverUnreachable)
             failureLog.record(error, of: operation)
@@ -1069,7 +1091,7 @@ import OSLog
             }
         } catch {
             if !PausedRead.isRefusal(error) { failureLog.record(error, of: operation) }
-            throw error
+            throw PausedRead.forSystem(error)
         }
     }
 
@@ -1528,8 +1550,13 @@ import OSLog
             return
         }
 
+        let isNarrowed = !Set(config.ignoreList ?? []).isSubset(of: patterns)
         config.ignoreList = patterns
         ignoredFiles = IgnoredFilesMatcher(ignoreList: patterns, log: log)
+        // macOS does not offer by itself what it excluded under a pattern that is gone.
+        if isNarrowed {
+            requestExcludedItems()
+        }
     }
 
     // MARK: - Restoring the saved session

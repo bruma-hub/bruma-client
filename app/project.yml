@@ -52,6 +52,7 @@ targets:
         CFBundleDisplayName: $(CLIENT_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSHumanReadableCopyright: © 2026–2027 Bruma project
         LSUIElement: true
         ClientAppGroup: $(CLIENT_APP_GROUP)
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
@@ -83,6 +84,7 @@ targets:
         CFBundleDisplayName: $(CLIENT_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSHumanReadableCopyright: © 2026–2027 Bruma project
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         NSExtension:
           NSExtensionPointIdentifier: com.apple.fileprovider-nonui
@@ -183,6 +185,7 @@ targets:
         CFBundleDisplayName: $(CLIENT_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSHumanReadableCopyright: © 2026–2027 Bruma project
         NSExtension:
           NSExtensionPointIdentifier: com.apple.fileprovider-actionsui
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ActionViewController
@@ -205,6 +208,7 @@ targets:
       - App/AccountSession.swift
       - App/AppModel.swift
       - App/AppPresence.swift
+      - App/Attention.swift
       - App/DomainDownloads.swift
       - App/DomainService.swift
       - App/DomainStatus.swift
@@ -214,6 +218,8 @@ targets:
       - App/FolderRebuild.swift
       - App/FolderRemoval.swift
       - App/ItemOffer.swift
+      - App/LaunchWindows.swift
+      - App/LoginItem.swift
       - App/PendingActionsController.swift
       - App/PushSocket.swift
       - App/ReportModel.swift

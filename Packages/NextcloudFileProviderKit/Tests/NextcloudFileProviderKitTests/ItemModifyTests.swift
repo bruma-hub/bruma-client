@@ -1922,6 +1922,11 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(proxy.captured, [.init(
             relativePath: "/Other.part", fileName: "Other.part", reason: ItemExclusionReporter.reasonText(for: .ignored), domainIdentifier: "test-domain"
         )])
+        // The pattern can be removed before macOS asks for the deletion which follows.
+        XCTAssertTrue(try Self.dbManager.excludedFromSyncMarkerExists(ocId: "ignored"))
+        let deletionError = await makeItem(metadata).delete(domain: nil, deletedVersion: Data(), dbManager: Self.dbManager)
+        XCTAssertNil(deletionError)
+        XCTAssertNil(remoteInterface.lastDeleteRemotePath)
     }
 
     /// Modifies a bundle folder that is on the server and in the database, optionally renaming it or moving it into another folder below the root.

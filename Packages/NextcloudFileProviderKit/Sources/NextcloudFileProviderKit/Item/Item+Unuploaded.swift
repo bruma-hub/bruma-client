@@ -133,22 +133,47 @@ extension Item {
         )
     }
 
+    /// Why an item cannot take an ignored place where the server has something. An app that saves can delete that next.
+    private func collisionWithServerItem(at destination: ModificationRequest.Destination, in context: ModificationContext) async -> (any Error)? {
+        let folder = context.dbManager.directoryMetadata(ocId: destination.parent.rawValue)
+        switch await Self.synchronizedItem(at: destination.remotePath, parentItemMetadata: folder, account: account, remoteInterface: remoteInterface, dbManager: context.dbManager) {
+            case .success(nil):
+                return nil
+            case let .success(existing?):
+                if let relativePath = account.filesRootRelativePath(for: destination.remotePath) {
+                    context.dbManager.noteKeptBack(relativePath, ignoredFiles: context.ignoredFiles)
+                }
+                return NSFileProviderError.collision(with: existing, parentItemIdentifier: destination.parent, dbManager: context.dbManager, remoteInterface: remoteInterface, log: logger.log)
+            case let .failure(error):
+                return error.errorKeepingItem ?? ErrorPolicy.error(for: .unexpectedReply)
+        }
+    }
+
     ///
     /// Apply a change only on this Mac and have macOS exclude the item from sync. The app shows the reason.
     ///
-    /// The server can have the item, for example a package that was edited here. The deletion macOS then asks for must not reach it, so the exclusion is recorded. An ignored item needs no record, because the deletion finds it on the list too.
+    /// The server can have the item, for example a package that was edited here. The deletion macOS then asks for must not reach it, so the exclusion is recorded, also for an ignored item: the list can change before that deletion.
     ///
     func keepOnThisMac(_ request: ModificationRequest, because reason: ItemExclusionReporter.Reason, in context: ModificationContext) async -> (Item?, Error?) {
         logger.info("Not synchronizing a change (\(reason)).", [.item: itemIdentifier, .name: filename])
+        if reason != .bundle, request.changesPlace, case let .success(destination) = destination(of: request, in: context) {
+            if let refusal = await collisionWithServerItem(at: destination, in: context) {
+                return (nil, refusal)
+            }
+        }
         guard let modified = await modifyUnuploaded(itemTarget: request.target, changedFields: request.fields, contents: request.contents, dbManager: context.dbManager) else {
             logger.error("Unable to modify an item that stays on this Mac.", [.item: itemIdentifier, .name: filename])
             return (nil, ErrorPolicy.error(for: .awaitingListing))
         }
-        if reason != .ignored {
-            guard context.exclusionMarkerWriter?(metadata.ocId) ?? context.dbManager.markItemAsExcludedFromSync(ocId: metadata.ocId) else {
-                logger.error("Unable to record that an item is excluded.", [.item: itemIdentifier, .name: filename])
-                return (nil, ErrorPolicy.error(for: .database))
+        guard context.exclusionMarkerWriter?(metadata.ocId) ?? context.dbManager.markItemAsExcludedFromSync(ocId: metadata.ocId) else {
+            logger.error("Unable to record that an item is excluded.", [.item: itemIdentifier, .name: filename])
+            return (nil, ErrorPolicy.error(for: .database))
+        }
+        if reason != .bundle {
+            if let relativePath = account.filesRootRelativePath(for: modified.metadata.remotePath()) {
+                context.dbManager.noteKeptBack(relativePath, ignoredFiles: context.ignoredFiles, offeredWithDate: modified.metadata.date)
             }
+            if modified.metadata.directory { context.dbManager.noteKeptBackFolder(metadata.ocId) }
         }
         if let domain = context.domain, let relativePath = account.filesRootRelativePath(for: modified.metadata.remotePath()) {
             ItemExclusionReporter.report(relativePath: "/" + relativePath, fileName: modified.filename, reason: reason, domainIdentifier: domain.identifier, appProxy: context.appProxy, log: logger.log)

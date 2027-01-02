@@ -23,10 +23,10 @@ extension VersionQuestionRecord {
     func reaction(to choice: QuestionChoice) -> Reaction? {
         let isAsked = progress == QuestionProgress.asked.rawValue
         return switch (QuestionSituation(rawValue: situation), choice) {
-            case (.changedOnBothSides, .keepBoth), (.foundDifferent, .keepBoth), (.deletedHereChangedThere, .keep), (.folderHoldsUnsentChanges, .keep): .end
+            case (.changedOnBothSides, .keepBoth), (.foundDifferent, .keepBoth), (.deletedHereChangedThere, .keep), (.deletedHereKeptBack, .keep), (.folderHoldsUnsentChanges, .keep): .end
             case (.changedOnBothSides, .askAgain), (.foundDifferent, .askAgain): progress == QuestionProgress.replacing.rawValue ? .askAgain : .ignore
             case (.changedOnBothSides, .keepMine), (.changedOnBothSides, .keepServers), (.foundDifferent, .keepMine), (.foundDifferent, .keepServers): isAsked ? .confirm : .ignore
-            case (.deletedHereChangedThere, .deleteAnyway), (.folderHoldsUnsentChanges, .deleteAnyway): .confirm
+            case (.deletedHereChangedThere, .deleteAnyway), (.deletedHereKeptBack, .deleteAnyway), (.folderHoldsUnsentChanges, .deleteAnyway): .confirm
             default: nil
         }
     }
@@ -109,8 +109,8 @@ extension FilesDatabaseManager {
         try database.write(durability: .full) { try askAboutConflict(of: item, keptAs: copy, digest: digest, situation: situation, in: $0) }
     }
 
-    /// Ask whether an item is deleted although the server has another version, which is back on this Mac.
-    func askAboutRefusedDeletion(of item: SendableItemMetadata) throws {
+    /// Ask whether an item is deleted although the server has it as the user did not see it, or it is about to be lost with its replacement.
+    func askAboutRefusedDeletion(of item: SendableItemMetadata, situation: QuestionSituation = .deletedHereChangedThere) throws {
         try database.write(durability: .full) { db in
             if item.directory {
                 // It covers what is in the folder.
@@ -122,7 +122,7 @@ extension FilesDatabaseManager {
             try ask(VersionQuestionRecord(
                 itemIdentifier: item.ocId,
                 copyIdentifier: "",
-                situation: QuestionSituation.deletedHereChangedThere.rawValue,
+                situation: situation.rawValue,
                 name: item.fileName,
                 path: account.filesRootRelativePath(for: item.remotePath()),
                 version: item.etag,

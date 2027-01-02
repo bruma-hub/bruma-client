@@ -118,6 +118,29 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         }
     }
 
+    /// One list for all accounts: the names of what is not uploaded while new.
+    private(set) var ignoredPatterns: IgnoredPatterns
+
+    /// Nil if the pattern was added.
+    func addIgnoredPattern(_ pattern: String) -> IgnoredPatterns.Refusal? {
+        var patterns = ignoredPatterns
+        if let refusal = patterns.add(pattern) { return refusal }
+        use(patterns)
+        return nil
+    }
+
+    func removeIgnoredPattern(_ pattern: String) {
+        var patterns = ignoredPatterns
+        patterns.remove(pattern)
+        if patterns != ignoredPatterns { use(patterns) }
+    }
+
+    private func use(_ patterns: IgnoredPatterns) {
+        services.saveAddedPatterns(patterns.added)
+        ignoredPatterns = patterns
+        for session in sessions { session.sendIgnoredPatterns() }
+    }
+
     var state: SyncState {
         // An unread list of accounts is neither empty nor in order.
         if startupProblem != nil { return .needsAttention }
@@ -182,6 +205,9 @@ enum WipeAnswer { case ordered, notOrdered, silent }
     private var unsavedPreservedFiles: Set<PreservedFiles.ID> = []
 
     @ObservationIgnored private let services: AccountServices
+    @ObservationIgnored private lazy var announcer = AttentionAnnouncer(
+        notifier: services.notifier, saved: services.savedAttention, save: services.saveAttention
+    )
     // Nil until the saved list was read, so that an unread list is never replaced.
     @ObservationIgnored private var accounts: [Account]?
     // What this copy of the app last read or wrote; it differs from `accounts` after a failed save.
@@ -216,6 +242,7 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         self.services = services
         deletionWarning = services.savedDeletionWarning()
         isPaused = services.savedIsPaused()
+        ignoredPatterns = IgnoredPatterns(builtIn: (try? services.ignoredPatterns()) ?? [], added: services.savedAddedPatterns())
     }
 
     /// Of all accounts.
@@ -1024,6 +1051,16 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         // Kept even if saving fails, so that the next save does not bring the account back.
         accounts?.removeAll { $0.id == id }
         if let accounts { try save(accounts) }
+    }
+
+    // MARK: - What waits
+
+    var attention: AttentionState {
+        AttentionState(accounts: sessions.map(\.attention), wipes: wipeNotices.map(\.id), isLoaded: isLoaded)
+    }
+
+    func announce(_ state: AttentionState) async {
+        await announcer.announce(state)
     }
 
     // MARK: - New shares

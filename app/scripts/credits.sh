@@ -25,6 +25,7 @@ file() {
 credits() {
     cat <<'HEAD'
 Bruma is free software under the GNU General Public License, version 3 or later.
+Bruma comes with no warranty.
 Source code: https://github.com/bruma-hub/bruma-client
 
 It includes a modified copy of Nextcloud's NextcloudFileProviderKit (GPL-2.0-or-later and LGPL-3.0-or-later) and the libraries below. Their license texts follow.

@@ -7,6 +7,8 @@ import SwiftUI
 /// The General pane of Settings.
 struct GeneralSettings: View {
     @Binding var deletionWarning: DeletionWarning
+    let login: LoginItem
+    @Binding var showsMenuBar: Bool
 
     @State private var drag = SliderDrag<DeletionWarning>()
 
@@ -27,6 +29,13 @@ struct GeneralSettings: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Open at login", isOn: Binding(get: { login.isOn }, set: { login.set($0) }))
+                    .toggleStyle(.switch)
+                    .disabled(!login.isAvailable)
+                Toggle("Show in menu bar", isOn: $showsMenuBar)
+                    .toggleStyle(.switch)
+            }
             Section {
                 LabeledContent("Warn when deleting more than", value: shown.title)
                 Slider(value: stop, in: 0 ... Double(Self.stops.count - 1), step: 1) {
@@ -52,5 +61,8 @@ struct GeneralSettings: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { login.refresh() }
+        // Back from System Settings, where it can have been changed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in login.refresh() }
     }
 }

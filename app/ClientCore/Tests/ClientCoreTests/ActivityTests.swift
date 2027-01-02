@@ -116,6 +116,23 @@ struct ActivityTests {
         #expect(list[2].buttons.isEmpty)
     }
 
+    @Test func whileSyncingIsPausedTheQueueSaysSoAndWhatWillHappen() {
+        var folder = QueueItem(id: "3", name: "c", path: "c", state: .waiting(since: date), kind: .change)
+        folder.isNewFolder = true
+        let list = rows {
+            $0.isPaused = true
+            $0.queue = [
+                QueueItem(id: "1", name: "a", path: "a", state: .waiting(since: date), kind: .upload),
+                QueueItem(id: "2", name: "b", path: "b", state: .waiting(since: date), kind: .change),
+                folder,
+            ]
+        }
+        #expect(list.map(\.detail) == [
+            "Syncing is paused. Will upload when it resumes.", "Syncing is paused. Will be renamed or moved when it resumes.",
+            "Syncing is paused. Will be created when it resumes.",
+        ])
+    }
+
     @Test func aRefusedSignInNeedsAttentionAndOffersIt() throws {
         let list = rows {
             $0.queue = [QueueItem(id: "1", name: "a", path: "a", state: .waiting(since: date), kind: .upload)]

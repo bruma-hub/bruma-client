@@ -56,7 +56,7 @@ extension Item {
                     return (uploaded, nil)
                 }
                 let isAllowed = try dbManager.mayUploadAgain(identifier.rawValue)
-                if isAllowed || isOfEditedFile, !staysOnThisMac(itemTemplate, at: destination, account: account, ignoredFiles: ignoredFiles) {
+                if isAllowed || isOfEditedFile, !staysOnThisMac(itemTemplate, at: destination, account: account, ignoredFiles: ignoredFiles, dbManager: dbManager) {
                     let finding = await look.find(isOfEditedFile ? identifier.rawValue : nil, destination: destination)
                     if finding == .unknown { throw uploadVerificationRetryError(progress: progress) }
                     if !isAllowed, let answer = answer(to: finding) { throw answer }
@@ -93,13 +93,13 @@ extension Item {
         let holdsSomething = contents != nil || itemTemplate.contentType?.conforms(to: .directory) == true
         guard let failure, let destination, holdsSomething, canMeanMissingFolder(failure), !progress.isCancelled else { return (item, failure) }
         guard let question = await answer(to: look.find(nil, destination: destination)) else { return (item, failure) }
-        guard !staysOnThisMac(itemTemplate, at: destination, account: account, ignoredFiles: ignoredFiles) else { return (nil, NSFileProviderError(.excludedFromSync)) }
+        guard !staysOnThisMac(itemTemplate, at: destination, account: account, ignoredFiles: ignoredFiles, dbManager: dbManager) else { return (nil, NSFileProviderError(.excludedFromSync)) }
         return (item, question)
     }
 
     /// Never uploaded, so nobody has to decide about it.
-    private static func staysOnThisMac(_ template: NSFileProviderItem, at place: ModificationRequest.Destination, account: Account, ignoredFiles: IgnoredFilesMatcher?) -> Bool {
-        let isIgnored = account.filesRootRelativePath(for: place.remotePath).map { ignoredFiles?.isExcluded("/" + $0) ?? false } ?? false
+    private static func staysOnThisMac(_ template: NSFileProviderItem, at place: ModificationRequest.Destination, account: Account, ignoredFiles: IgnoredFilesMatcher?, dbManager: FilesDatabaseManager) -> Bool {
+        let isIgnored = account.filesRootRelativePath(for: place.remotePath).map { ignoredFiles?.keepsBack("/" + $0, in: dbManager) ?? false } ?? false
         return isIgnored || isLockFileName(template.filename) || template.isBundleOrPackage || template.contentType == .symbolicLink
     }
 

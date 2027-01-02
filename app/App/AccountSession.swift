@@ -33,6 +33,9 @@ struct AccountServices {
     let engine: @MainActor (_ domain: NSFileProviderDomain, _ events: any EngineEvents) -> any EngineLink
     var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     var sleepBetweenServerChecks: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// The patterns the person added to `ignoredPatterns`, the app's own.
+    var savedAddedPatterns: () -> [String] = { [] }
+    var saveAddedPatterns: ([String]) -> Void = { _ in }
     var savedDeletionWarning: () -> DeletionWarning = { .standard }
     var saveDeletionWarning: (DeletionWarning) -> Void = { _ in }
     /// Wipes the server ordered and this Mac has not finished.
@@ -49,6 +52,9 @@ struct AccountServices {
 
     let seenShares: SeenShares
     let notifier: any ShareNotifying
+    /// What notifications have said and is not over.
+    var savedAttention: () -> Set<String> = { Set(UserDefaults.standard.stringArray(forKey: "toldAttention") ?? []) }
+    var saveAttention: (Set<String>) -> Void = { UserDefaults.standard.set($0.sorted(), forKey: "toldAttention") }
     var sleepBetweenShareSearches: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// While macOS reads the folder of an item that is to be shown.
     var sleepBeforeLookingAgain: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -56,6 +62,11 @@ struct AccountServices {
     var savedIsPaused: () -> Bool = { false }
     var saveIsPaused: (Bool) -> Void = { _ in }
     var now: () -> Date = { .now }
+
+    /// What the engine is told to ignore.
+    func allIgnoredPatterns() throws -> [String] {
+        try IgnoredPatterns(builtIn: ignoredPatterns(), added: savedAddedPatterns()).sent
+    }
 
     // Off the main actor: the Keychain can wait for the user to unlock it.
     @concurrent static func offMainActor<Value: Sendable>(
@@ -224,6 +235,15 @@ struct AccountServices {
     /// Whether lists of accounts mark it.
     var needsAttention: Bool {
         StatusText.tint(SyncState.of(status)) == .yellow || isPasswordUnsaved || databaseLosses != nil
+    }
+
+    var attention: AttentionAccount {
+        let report = engineStatus.report
+        return AttentionAccount(
+            id: id, name: account.displayName, server: account.serverLabel, status: status, questions: report?.questions ?? [],
+            unlistedQuestions: report?.unlistedQuestions ?? 0,
+            isComplete: isConnected && hasServerAnswered && report != nil && pendingItems != nil
+        )
     }
 
     var status: AccountStatus {
@@ -542,6 +562,12 @@ struct AccountServices {
         engine?.warnBeforeDeleting(services.savedDeletionWarning())
     }
 
+    /// Without a connection the engine gets the list when the account is next sent to it.
+    func sendIgnoredPatterns() {
+        // Without the app's own list, the engine keeps the one it has.
+        if let patterns = try? services.allIgnoredPatterns() { engine?.ignore(patterns) }
+    }
+
     private func sendAccount(to engine: any EngineLink) async throws {
         // Before the account, so that the first folders carry it; also without a password.
         engine.warnBeforeDeleting(services.savedDeletionWarning())
@@ -556,7 +582,7 @@ struct AccountServices {
         )
         var isSaved = true
         do {
-            try await engine.configure(credentials, ignoring: services.ignoredPatterns())
+            try await engine.configure(credentials, ignoring: services.allIgnoredPatterns())
         } catch let error as AccountSetupError where error.code == .credentialStorageUnavailable {
             isSaved = false
         }

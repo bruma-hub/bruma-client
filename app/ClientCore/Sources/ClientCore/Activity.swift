@@ -231,7 +231,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
                 section: queueItem.state == .inProgress ? .inProgress : .waiting, name: queueItem.name,
                 path: isDeletion ? nil : queueItem.path, identifier: queueItem.id,
                 // That it waits for the server is what the row's own text says best.
-                detail: problem.flatMap { $0.waitsForServer ? nil : $0.reason } ?? detail(of: queueItem)
+                detail: problem.flatMap { $0.waitsForServer ? nil : $0.reason } ?? detail(of: queueItem, isPaused: account.isPaused)
             )
             if queueItem.state == .inProgress { row.fraction = queueItem.transferred?.fraction }
             if isDeletion { row.browserFileID = nil }
@@ -410,7 +410,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
         }
     }
 
-    private static func detail(of item: QueueItem) -> String {
+    private static func detail(of item: QueueItem, isPaused: Bool) -> String {
         if item.state == .inProgress {
             let bytes = item.transferred.flatMap { $0.total > 0 ? " — \($0.text)" : nil } ?? ""
             return switch item.kind {
@@ -420,12 +420,13 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
                 case .change: "Saving changes"
             }
         }
-        return switch item.kind {
-            case .download: "Will download when the server is available."
-            case .upload: "Will upload when the server is available."
-            case .deletion: "Will be deleted when the server is available."
-            case .change: "Will be changed when the server is available."
+        let outcome = switch item.kind {
+            case .download: "Will download"
+            case .upload: "Will upload"
+            case .deletion: "Will be deleted"
+            case .change: item.isNewFolder ? "Will be created" : "Will be renamed or moved"
         }
+        return isPaused ? "Syncing is paused. \(outcome) when it resumes." : "\(outcome) when the server is available."
     }
 }
 

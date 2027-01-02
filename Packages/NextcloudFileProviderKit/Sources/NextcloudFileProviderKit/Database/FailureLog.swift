@@ -133,6 +133,7 @@ final class FailureLog: @unchecked Sendable {
             do {
                 for database in databases.allObjects {
                     try database.eraseFailures()
+                    database.forgetIgnoredPlaces()
                 }
                 // It was signed out before, and no request uses the file.
                 if databases.allObjects.isEmpty, let url {

@@ -59,7 +59,7 @@ final class FailureRecordingEnumerator: NSObject, NSFileProviderEnumerator, @unc
 
         func finishEnumeratingWithError(_ error: any Error) {
             record(error)
-            base.finishEnumeratingWithError(error)
+            base.finishEnumeratingWithError(PausedRead.forSystem(error))
         }
     }
 
@@ -94,7 +94,7 @@ final class FailureRecordingEnumerator: NSObject, NSFileProviderEnumerator, @unc
 
         func finishEnumeratingWithError(_ error: any Error) {
             record(error)
-            base.finishEnumeratingWithError(error)
+            base.finishEnumeratingWithError(PausedRead.forSystem(error))
         }
     }
 }

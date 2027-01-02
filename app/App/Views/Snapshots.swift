@@ -268,7 +268,7 @@
         ) -> AnyView {
             AnyView(AddAccountView(
                 step: step, address: .constant(address), message: message, isServerFixed: isServerFixed,
-                opensAtLogin: .constant(true)
+                opensAtLogin: .constant(true), showsMenuBar: .constant(true)
             ))
         }
     }

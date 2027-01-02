@@ -156,6 +156,11 @@ enum ErrorPolicy {
         }
     }
 
+    /// The folder an item was moved to is not on the server and does not get there. macOS keeps the item where the user put it.
+    static var intoKeptBackFolder: any Error {
+        NSFileProviderError(.cannotSynchronize, userInfo: [NSUnderlyingErrorKey: CocoaError(.fileWriteInvalidFileName) as NSError])
+    }
+
     /// The user canceled the upload of an item. macOS leaves the item alone, and nothing failed.
     static var cancelledUpload: any Error {
         NSFileProviderError(.cannotSynchronize, userInfo: [
@@ -294,6 +299,7 @@ enum ErrorPolicy {
                     case .fileReadNoSuchFile: .neverDownloaded
                     case .fileWriteFileExists: .unconfirmedUpload
                     case .fileNoSuchFile: .deletedOnServer
+                    case .fileWriteInvalidFileName: .keptBackFolder
                     default: .permanent
                 }
             default: (error as? CocoaError)?.code == .fileWriteUnknown && reason == .fileWriteVolumeReadOnly ? .inTrash : .temporary

@@ -42,7 +42,9 @@ typedef NS_ENUM(NSInteger, QuestionSituation) {
     /** Like QuestionSituationDeletedHereChangedThere, for a folder in which something was not uploaded. Only asked after the user wanted to delete it anyway. */
     QuestionSituationFolderHoldsUnsentChanges = 8,
     /** Like QuestionSituationChangedOnBothSides, for a file macOS offered again after it lost what it knew. Nothing tells which side changed. */
-    QuestionSituationFoundDifferent = 9
+    QuestionSituationFoundDifferent = 9,
+    /** The item is still on the server, because an ignored pattern kept a file of its name from being uploaded just before it was deleted. */
+    QuestionSituationDeletedHereKeptBack = 10
 };
 
 /** What an answer has the engine do. The metadata database stores these values, so they never change. */

@@ -103,7 +103,7 @@ final class AccountTests: NextcloudFileProviderKitTestCase {
     func testLoginAliasKeepsTheOriginalKeyOnlyForTheSameServerAndDAVUser() {
         let domain = NSFileProviderDomainIdentifier(UUID().uuidString)
         let defaults = DatabaseTestSuites.defaults
-        var config = FileProviderDomainDefaults(identifier: domain, log: FileProviderLogMock(), defaults: defaults)
+        let config = FileProviderDomainDefaults(identifier: domain, log: FileProviderLogMock(), defaults: defaults)
         let original = Account(user: "login", id: "us\u{00E9}r", serverUrl: "https://example.com/caf\u{00E9}", password: "old")
         config.user = original.username
         config.userId = original.id

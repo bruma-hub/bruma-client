@@ -6,6 +6,20 @@ import NextcloudFileProviderKitMocks
 import Testing
 
 struct IgnoredFilesMatcherTests {
+    @Test func accentsWrittenApartMatchTheComposedLetter() {
+        let matcher = IgnoredFilesMatcher(ignoreList: ["caf\u{E9}*", "*.re\u{301}sume\u{301}"], log: FileProviderLogMock())
+
+        #expect(matcher.isExcluded("cafe\u{301}.txt"))
+        #expect(matcher.isExcluded("a.r\u{E9}sum\u{E9}"))
+    }
+
+    @Test func theMarkedLinesSayWhichPatternsAreTheUsers() {
+        let matcher = IgnoredFilesMatcher(ignoreList: [".DS_Store", ".env", "#own:.env"], log: FileProviderLogMock())
+
+        #expect(matcher.isOwn("a/.env") && !matcher.isOwn("a/.DS_Store"))
+        #expect(matcher.isExcluded("a/.env") && !matcher.isExcluded("#own:.env"))
+    }
+
     @Test func patternMatchingWorks() {
         let patterns = [
             "*.tmp",

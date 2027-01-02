@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 @testable import ClientCore
+import FileProvider
 import Foundation
 import Testing
 
@@ -376,6 +377,21 @@ struct QuestionTests {
         #expect(next(.refused, false) == .askAgain && next(.refused, true) == .waitForUpload)
         #expect(next(.replaced, true) == .moveCopyToTrash)
         #expect(next(.replaced, false) == .keepBoth, "The copy was edited since.")
+    }
+
+    @Test func whatIsKeptBecauseItsReplacementIsIgnoredSaysSo() {
+        let kept = question(.deletedHereKeptBack)
+        #expect(kept.choices == [.keep, .deleteAnyway] && !kept.isHeld)
+        #expect(kept.text == "“Plan.pdf” was not deleted from the server. A file with an ignored name had just been kept only on this Mac, and may be meant to replace it.")
+    }
+
+    @Test func aMoveIntoAFolderThatStaysHereSaysSo() {
+        let error = NSFileProviderError(.cannotSynchronize, userInfo: [NSUnderlyingErrorKey: CocoaError(.fileWriteInvalidFileName) as NSError])
+
+        let problem = SyncProblem(path: "a.txt", name: "a.txt", error: error)
+
+        #expect(problem?.reason == "Its folder stays only on this Mac because of an ignored pattern, so the server still has this item where it was. Move it out of that folder.")
+        #expect(problem?.waitsForUser == true)
     }
 
     /// The item is synced, so another problem of it is not the question.

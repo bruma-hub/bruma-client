@@ -337,6 +337,20 @@ private actor FakeShareService: ShareService {
         #expect(model.shares.isEmpty)
     }
 
+    @Test func theFormOfANewLinkCanStillBeReadOnceItIsGone() async {
+        let service = FakeShareService(sheet: sheet(), listed: [])
+        let model = await loaded(service)
+        await model.startNewLink()
+        #expect(model.newLink == nil)
+
+        var late = model.linkForm
+        late.password = Self.marker
+        model.linkForm = late
+
+        #expect(model.newLink == nil)
+        #expect(!contents(of: model).contains(Self.marker))
+    }
+
     @Test func theEngineIsAskedWithTheProvidersIdentifier() async {
         let found = await providerIdentifier(of: .init("__fp/fs/docID(12)")) { _ in
             URL(filePath: "/Bruma/Report.txt")

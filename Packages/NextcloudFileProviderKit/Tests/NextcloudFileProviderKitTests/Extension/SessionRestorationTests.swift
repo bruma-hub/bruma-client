@@ -239,7 +239,7 @@ final class SessionRestorationTests: Sendable {
         // Threads of their own, because a queue may run the writers one after the other.
         for writer in 0 ..< 2 {
             Thread.detachNewThread {
-                var config = FileProviderDomainDefaults(identifier: .init(id), log: FileProviderLogMock())
+                let config = FileProviderDomainDefaults(identifier: .init(id), log: FileProviderLogMock())
                 for value in 1 ... 1000 {
                     if writer == 0 {
                         config.latestSeenDatabaseVersion = value

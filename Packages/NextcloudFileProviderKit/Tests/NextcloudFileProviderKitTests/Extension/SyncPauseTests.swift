@@ -304,6 +304,18 @@ struct SyncPauseTests {
         #expect(try await other.createNew() == nil)
     }
 
+    @Test func aDateAloneIsNotHeldBack() async throws {
+        let paused = try await Paused()
+        defer { paused.finish() }
+        paused.provider.setSyncPaused(true)
+        paused.server.forgetRequests()
+
+        #expect(try await paused.fixture.modify(fields: [.contentModificationDate]).error == nil)
+
+        #expect(paused.server.requests.isEmpty)
+        #expect(try paused.failures().isEmpty)
+    }
+
     @Test func aRefusedListingIsNotListedAsAFailure() async throws {
         let paused = try await Paused()
         defer { paused.finish() }
@@ -315,7 +327,9 @@ struct SyncPauseTests {
         #expect(throws: NSFileProviderError.self) { try paused.provider.enumerator(for: .init(folderID), request: NSFileProviderRequest()) }
         let observer = RecordingObserver()
         held.enumerateItems(for: observer, startingAt: NSFileProviderPage.initialPageSortedByName as NSFileProviderPage)
-        await #expect(throws: NSFileProviderError.self) { try await observer.identifiers() }
+        let refusal = await #expect(throws: NSFileProviderError.self) { try await observer.identifiers() }
+        // The mark by which it is not listed stays inside the extension.
+        #expect(!PausedRead.isRefusal(refusal))
 
         #expect(paused.server.requests.isEmpty)
         #expect(try paused.failures().isEmpty)

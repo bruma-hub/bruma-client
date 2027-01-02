@@ -37,7 +37,7 @@ struct ReportWindow: View {
     }
 }
 
-/// "Report a Problem…" in the Help menu.
+/// "Report a Problem…" in the Help menu and in Advanced.
 struct ReportCommand: View {
     let model: ReportModel
     @Environment(\.openWindow) private var openWindow

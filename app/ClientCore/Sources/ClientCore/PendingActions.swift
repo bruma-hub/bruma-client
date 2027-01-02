@@ -29,6 +29,8 @@ public struct QueueItem: Identifiable, Hashable, Sendable {
     public let canCancel: Bool
     /// Nil if the bytes of the running transfer are not known.
     public var transferred: TransferredBytes?
+    /// A `change` which creates a folder.
+    public var isNewFolder = false
 
     public init(id: String, name: String, path: String, state: State, kind: Kind = .download, canCancel: Bool = true, transferred: TransferredBytes? = nil) {
         self.id = id
@@ -82,6 +84,8 @@ public struct Question: Hashable, Sendable {
         case changedOnBothSides(Copy)
         /// The item is back in the server's version.
         case deletedHereChangedThere
+        /// The item is still on the server, because an ignored pattern kept a file of its name back just before.
+        case deletedHereKeptBack
         /// The same for a folder, and something in it was not uploaded.
         case folderHoldsUnsentChanges
         /// The change is only on this Mac, because somebody deleted the file on the server.
@@ -170,7 +174,7 @@ public struct Question: Hashable, Sendable {
                     // If the copy cannot be put in the Trash, or the item not be uploaded.
                     case .replaced, .refused: [.keepBoth]
                 }
-            case .deletedHereChangedThere, .folderHoldsUnsentChanges: [.keep, .deleteAnyway]
+            case .deletedHereChangedThere, .deletedHereKeptBack, .folderHoldsUnsentChanges: [.keep, .deleteAnyway]
             case .fileDeletedThere, .folderDeletedThere: [.uploadAgain, .discard]
         }
     }
@@ -179,7 +183,7 @@ public struct Question: Hashable, Sendable {
     public var isHeld: Bool {
         switch situation {
             case .notPermitted, .unconfirmedUpload, .refused, .fileDeletedThere, .folderDeletedThere: true
-            case .changedOnBothSides, .deletedHereChangedThere, .folderHoldsUnsentChanges: false
+            case .changedOnBothSides, .deletedHereChangedThere, .deletedHereKeptBack, .folderHoldsUnsentChanges: false
         }
     }
 
@@ -204,6 +208,7 @@ public struct Question: Hashable, Sendable {
                     case .refused: "The server does not take your version of “\(name)”. It is kept as “\(copy.name)”."
                 }
             case .deletedHereChangedThere: "“\(name)” was not deleted, because it was changed on the server."
+            case .deletedHereKeptBack: "“\(name)” was not deleted from the server. A file with an ignored name had just been kept only on this Mac, and may be meant to replace it."
             case .folderHoldsUnsentChanges:
                 "Something in “\(name)” was not uploaded. If you delete the folder anyway, that is only in the Trash of this Mac."
             case .fileDeletedThere: "“\(name)” was changed on this Mac and deleted on the server."

@@ -3,6 +3,7 @@
 
 import ClientCore
 import OSLog
+import ServiceManagement
 import SwiftUI
 
 @main
@@ -21,30 +22,31 @@ enum Main {
 struct ClientApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
+    /// Removing the icon from the menu bar turns the switch in General off.
+    @AppStorage(LaunchWindows.menuBarKey) private var showsMenuBar = true
+
     var body: some Scene {
-        MenuBarExtra {
+        MenuBarExtra(isInserted: $showsMenuBar) {
             LiveStatusPanel(
                 model: delegate.model, activity: delegate.activity, report: delegate.report, request: delegate.request,
                 selection: delegate.selection
             )
         } label: {
-            MenuBarLabel(model: delegate.model, removal: delegate.removal, request: delegate.request)
+            MenuBarLabel(model: delegate.model).capturesWindowActions(delegate.opener)
         }
         .menuBarExtraStyle(.window)
 
         Window("Sync Status", id: "sync-status") {
             LiveSyncStatus(model: delegate.model, activity: delegate.activity, report: delegate.report, request: delegate.request).showsInDock()
         }
-        .commands {
-            CommandGroup(after: .help) { ReportCommand(model: delegate.report) }
-        }
+        .commands { AppCommands(report: delegate.report, opener: delegate.opener) }
         .defaultSize(width: 520, height: 380)
         .keyboardShortcut("0")
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
         Window("Add Account", id: "add-account") {
-            AddAccountWindow(model: delegate.model, flow: delegate.addAccount, request: delegate.request).showsInDock()
+            AddAccountWindow(model: delegate.model, flow: delegate.addAccount, request: delegate.request, login: delegate.login).showsInDock()
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
@@ -68,36 +70,76 @@ struct ClientApp: App {
 
         Settings {
             SettingsView(
-                model: delegate.model, removal: delegate.removal, selection: delegate.selection, request: delegate.request
-            ).showsInDock()
+                model: delegate.model, removal: delegate.removal, selection: delegate.selection, request: delegate.request, login: delegate.login,
+                report: delegate.report
+            ).showsInDock().capturesWindowActions(delegate.opener)
         }
     }
 }
 
 private struct MenuBarLabel: View {
     let model: AppModel
-    let removal: AccountRemoval
-    let request: AddAccountRequest
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let state = model.state
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? ""
         Image(systemName: StatusText.symbol(state))
             .accessibilityLabel("\(name): \(StatusText.title(state))")
-            // The app delegate starts the model, after it knows that no other copy is running.
-            .task(id: model.isLoaded) {
-                guard model.isLoaded, model.sessions.isEmpty, request.number == 0 else { return }
-                request.ask()
-                openWindow(id: "add-account")
-            }
-            // Here because the label is there also when every window is closed.
-            .task(id: removal.results.map(\.id)) {
-                guard !removal.results.isEmpty else { return }
-                openWindow(id: "removal-result")
-                // Opened by Bruma itself, perhaps while the user types elsewhere.
-                NSApp.unhideWithoutActivation()
-            }
+    }
+}
+
+/// The commands of the menu bar. SwiftUI builds them also while no window is open, which gives the opener its actions.
+private struct AppCommands: Commands {
+    let report: ReportModel
+    let opener: WindowOpener
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some Commands {
+        // Later, because this is during an update of the scenes.
+        let _ = Task { [opener, actions = WindowOpener.Actions(openWindow, openSettings)] in opener.capture(actions) }
+        CommandGroup(replacing: .help) { ReportCommand(model: report) }
+    }
+}
+
+private struct CapturesWindowActions: ViewModifier {
+    let opener: WindowOpener
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    func body(content: Content) -> some View {
+        content.onAppear { opener.capture(WindowOpener.Actions(openWindow, openSettings)) }
+    }
+}
+
+private extension View {
+    func capturesWindowActions(_ opener: WindowOpener) -> some View { modifier(CapturesWindowActions(opener: opener)) }
+}
+
+private extension WindowOpener.Actions {
+    @MainActor init(_ openWindow: OpenWindowAction, _ openSettings: OpenSettingsAction) {
+        self.init(
+            openWindow: { window in
+                switch window {
+                    case .addAccount: openWindow(id: "add-account")
+                    case .syncStatus: openWindow(id: "sync-status")
+                    case .removalResult: openWindow(id: "removal-result")
+                    case .settings: openSettings()
+                }
+            },
+            openSettings: { openSettings() }
+        )
+    }
+}
+
+extension WindowOpener {
+    static func live() -> WindowOpener {
+        WindowOpener {
+            // The Settings command of the app menu.
+            guard let menu = NSApp.mainMenu?.items.first?.submenu else { return }
+            menu.update()
+            if let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) { menu.performActionForItem(at: index) }
+        }
     }
 }
 
@@ -225,6 +267,8 @@ private struct LiveSyncStatus: View {
     lazy var report = ReportModel(model: model, sources: .live())
     lazy var removal = AccountRemoval(model: model)
     let selection = SettingsSelection()
+    let login = LoginItem.live()
+    let opener = WindowOpener.live()
     lazy var addAccount = AddAccountModel(
         flow: LoginFlow(http: URLSessionHTTPClient(userAgent: EngineConnection.userAgent)),
         open: { NSWorkspace.shared.open($0) }
@@ -248,11 +292,98 @@ private struct LiveSyncStatus: View {
                 .error("Could not lock the account list: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
         }
         // Before launching ends, so that a click on a notification that started the app arrives.
-        shareResponses = ShareResponses { [model] target in await model.show(target) }
+        shareResponses = ShareResponses(
+            show: { [model] target in await model.show(target) }, showWaiting: { [weak self] in self?.show([.syncStatus]) },
+            signIn: { [weak self] account in self?.signIn(account) }
+        )
         #if DEBUG
             DebugRequests.answer(with: model)
         #endif
         Task { await model.start() }
+        let isLoginLaunch = Self.isLoginLaunch
+        Task { await openAtLaunch(isLoginLaunch: isLoginLaunch) }
+        Task { await openRemovalResults() }
+        Task { await sayWhatWaits() }
+    }
+
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        let windows = LaunchWindows.atReopen(
+            hasVisibleWindows: hasVisibleWindows, hasAccounts: hasAccounts,
+            showsMenuBar: LaunchWindows.showsMenuBar(in: .standard), isWaiting: isWaiting
+        )
+        show(windows)
+        return windows.isEmpty
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
+
+    private static var isLoginLaunch: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    /// While the accounts are not read, none is taken to be missing.
+    private var hasAccounts: Bool { !model.isLoaded || !model.sessions.isEmpty }
+
+    private var isWaiting: Bool { StatusText.tint(model.state) == .yellow }
+
+    /// - Parameter isAskedFor: The person opened the app or a notification, so the window may take the keyboard.
+    private func show(_ windows: [LaunchWindow], isAskedFor: Bool = true) {
+        for window in windows {
+            if window == .addAccount { request.ask() }
+            if isAskedFor { AppPresence.live.show { opener.open(window) } } else { opener.open(window) }
+        }
+    }
+
+    private func openAtLaunch(isLoginLaunch: Bool) async {
+        func windows() -> [LaunchWindow] {
+            LaunchWindows.atLaunch(
+                hasAccounts: hasAccounts, showsMenuBar: LaunchWindows.showsMenuBar(in: .standard),
+                isLoginLaunch: isLoginLaunch, isWaiting: isWaiting
+            )
+        }
+        // The accounts can stay unread for long, and the app must be reachable meanwhile.
+        for await isDecided in Observations({ [model] in model.isLoaded || model.startupProblem != nil }) where isDecided { break }
+        if !model.isLoaded {
+            show(windows(), isAskedFor: !isLoginLaunch)
+            for await isLoaded in Observations({ [model] in model.isLoaded }) where isLoaded { break }
+            if hasAccounts { return }
+        }
+        // Not if Add Account was asked for already.
+        guard windows() != [.addAccount] || request.number == 0 else { return }
+        show(windows(), isAskedFor: !isLoginLaunch)
+    }
+
+    private func openRemovalResults() async {
+        var shown = ShownResults()
+        // The same identifiers can be reported again, also after the window was closed.
+        for await results in Observations({ [removal] in removal.results.map(\.id) }) where shown.isDue(results) {
+            opener.open(.removalResult)
+            // Opened by Bruma itself, perhaps while the user types elsewhere.
+            NSApp.unhideWithoutActivation()
+        }
+    }
+
+    private func sayWhatWaits() async {
+        for await state in Observations({ [model] in model.attention }) {
+            await model.announce(state)
+        }
+    }
+
+    private func signIn(_ account: UUID) {
+        request.ask(toSignIn: account)
+        AppPresence.live.show { opener.open(.addAccount) }
+    }
+}
+
+extension LoginItem {
+    static func live() -> LoginItem {
+        #if DEBUG
+            let isAvailable = false
+        #else
+            let isAvailable = true
+        #endif
+        return LoginItem(service: SMAppService.mainApp, isAvailable: isAvailable, openSystemSettings: { SystemSettings.openFileProviders() })
     }
 }
 
@@ -298,6 +429,8 @@ extension AccountServices {
             ignoredPatterns: EngineConnection.bundledIgnorePatterns,
             server: { ServerAPI(server: $0, loginName: $1, password: $2, http: http) },
             engine: { EngineConnection(domain: $0, receiver: EngineReceiver(events: $1)) },
+            savedAddedPatterns: { UserDefaults.standard.stringArray(forKey: "ignoredPatterns") ?? [] },
+            saveAddedPatterns: { UserDefaults.standard.set($0, forKey: "ignoredPatterns") },
             savedDeletionWarning: {
                 (UserDefaults.standard.object(forKey: "deletionWarning") as? Int).flatMap(DeletionWarning.init) ?? .standard
             },

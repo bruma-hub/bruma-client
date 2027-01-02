@@ -27,6 +27,10 @@ public struct FileProviderDomainDefaults {
         case blockSync
         case latestSeenDatabaseVersion
         case ignoreList
+        case vacatedPaths
+        case keptBackNames
+        case keptBackFolders
+        case keptBackOffers
         case ownerSalt
         case ownerMarker
         case hasWithdrawnTrash
@@ -185,6 +189,49 @@ public struct FileProviderDomainDefaults {
         }
     }
 
+    /// The ignored paths an item of the server has left lately, each with the date until which that counts.
+    var vacatedPaths: [String: Date] {
+        internalConfig[ConfigKey.vacatedPaths.rawValue] as? [String: Date] ?? [:]
+    }
+
+    /// The names a pattern has kept back lately, each with the date until which that counts.
+    var keptBackNames: [String: Date] {
+        internalConfig[ConfigKey.keptBackNames.rawValue] as? [String: Date] ?? [:]
+    }
+
+    /// The identifiers of the folders a pattern has kept back, the latest last.
+    var keptBackFolders: [String] {
+        internalConfig[ConfigKey.keptBackFolders.rawValue] as? [String] ?? []
+    }
+
+    /// Calls run at the same time, so each of these reads, changes and writes in one step. Only the extension writes them.
+    @discardableResult func changeVacatedPaths<Result>(_ change: (inout [String: Date]) -> Result) -> Result {
+        self.change(.vacatedPaths, from: [:], change)
+    }
+
+    @discardableResult func changeKeptBackNames<Result>(_ change: (inout [String: Date]) -> Result) -> Result {
+        self.change(.keptBackNames, from: [:], change)
+    }
+
+    @discardableResult func changeKeptBackFolders<Result>(_ change: (inout [String]) -> Result) -> Result {
+        self.change(.keptBackFolders, from: [], change)
+    }
+
+    /// The creations a pattern has kept back, by which an offer macOS repeats is known, the latest last.
+    @discardableResult func changeKeptBackOffers<Result>(_ change: (inout [String]) -> Result) -> Result {
+        self.change(.keptBackOffers, from: [], change)
+    }
+
+    private func change<Stored: Collection, Result>(_ key: ConfigKey, from empty: Stored, _ change: (inout Stored) -> Result) -> Result {
+        var result: Result!
+        update { settings in
+            var stored = settings[key.rawValue] as? Stored ?? empty
+            result = change(&stored)
+            settings[key.rawValue] = stored.isEmpty ? nil : stored
+        }
+        return result
+    }
+
     ///
     /// The highest ``StoreVersion`` which has opened this domain's metadata database.
     ///
@@ -195,7 +242,7 @@ public struct FileProviderDomainDefaults {
             internalConfig[ConfigKey.latestSeenDatabaseVersion.rawValue] as? Int
         }
 
-        set {
+        nonmutating set {
             if let newValue {
                 update { $0[ConfigKey.latestSeenDatabaseVersion.rawValue] = newValue }
             } else {
@@ -309,7 +356,7 @@ public struct FileProviderDomainDefaults {
             }
         }
 
-        set {
+        nonmutating set {
             let identifier = identifier.rawValue
 
             if newValue == nil {
@@ -339,7 +386,7 @@ public struct FileProviderDomainDefaults {
             }
         }
 
-        set {
+        nonmutating set {
             let identifier = identifier.rawValue
 
             if newValue == nil {
@@ -369,7 +416,7 @@ public struct FileProviderDomainDefaults {
             }
         }
 
-        set {
+        nonmutating set {
             let identifier = identifier.rawValue
 
             if newValue == nil {
@@ -402,7 +449,7 @@ public struct FileProviderDomainDefaults {
             }
         }
 
-        set {
+        nonmutating set {
             let identifier = identifier.rawValue
 
             if newValue == nil {
@@ -438,7 +485,7 @@ public struct FileProviderDomainDefaults {
             }
         }
 
-        set {
+        nonmutating set {
             let key = ConfigKey.debugLoggingEnabled.rawValue
 
             if let newValue {
@@ -473,7 +520,7 @@ public struct FileProviderDomainDefaults {
             return value
         }
 
-        set {
+        nonmutating set {
             let key = ConfigKey.blockSync.rawValue
 
             guard let newValue else {

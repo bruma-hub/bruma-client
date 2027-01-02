@@ -49,7 +49,9 @@ typedef NS_ENUM(NSInteger, SyncFailureKind) {
     /** The server may have the file already, and nothing can tell. Repeating it could create another one. */
     SyncFailureKindUnconfirmedUpload = 12,
     /** Somebody deleted the file on the server, or the folder, while it was changed here. It waits for the user. */
-    SyncFailureKindDeletedOnServer = 13
+    SyncFailureKindDeletedOnServer = 13,
+    /** The item was moved into a folder that an ignored pattern keeps on this Mac, and stays where it was on the server. */
+    SyncFailureKindKeptBackFolder = 14
 };
 
 /**

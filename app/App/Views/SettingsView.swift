@@ -10,21 +10,27 @@ struct SettingsView: View {
     let removal: AccountRemoval
     let selection: SettingsSelection
     let request: AddAccountRequest
+    let login: LoginItem
+    let report: ReportModel
+    @AppStorage(LaunchWindows.menuBarKey) private var showsMenuBar = true
 
     var body: some View {
         @Bindable var selection = selection
         TabView(selection: $selection.pane) {
             Tab("General", systemImage: "gearshape", value: SettingsPane.general) {
                 @Bindable var model = model
-                GeneralSettings(deletionWarning: $model.deletionWarning)
+                GeneralSettings(deletionWarning: $model.deletionWarning, login: login, showsMenuBar: $showsMenuBar)
             }
             Tab("Accounts", systemImage: "person.crop.circle", value: SettingsPane.accounts) {
                 LiveAccountsSettings(model: model, removal: removal, selection: selection, request: request)
             }
             Tab("Advanced", systemImage: "wrench.and.screwdriver", value: SettingsPane.advanced) {
                 AdvancedSettings(
+                    patterns: model.ignoredPatterns,
+                    addPattern: { model.addIgnoredPattern($0) },
+                    removePattern: { model.removeIgnoredPattern($0) },
                     keepsChanges: Binding(get: { model.shownKeepsChangesOnWipe }, set: { model.chooseKeepsChangesOnWipe($0) }),
-                    isListDamaged: model.isWipeListDamaged
+                    isListDamaged: model.isWipeListDamaged, report: report
                 )
                 .onAppear { model.readWipeSetting() }
             }

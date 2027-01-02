@@ -136,6 +136,18 @@ targets:
               Label: { NSStringFormat: Always Keep Downloaded }
           # Identifiers and rules are fixed in the engine.
           NSExtensionFileProviderActions:
+            - NSExtensionFileProviderActionName: Copy Link
+              NSExtensionFileProviderActionIdentifier: com.nextcloud.desktopclient.FileProviderExt.CopyInternalLinkAction
+              NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayCopyInternalLink == true ).@count > 0"
+            - NSExtensionFileProviderActionName: Open in Browser
+              NSExtensionFileProviderActionIdentifier: com.nextcloud.desktopclient.FileProviderExt.OpenInBrowserAction
+              NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayOpenInBrowser == true ).@count > 0"
+            - NSExtensionFileProviderActionName: Lock File
+              NSExtensionFileProviderActionIdentifier: com.nextcloud.desktopclient.FileProviderExt.LockAction
+              NSExtensionFileProviderActionActivationRule: "fileproviderItems.@count == 1 AND SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayLock == true ).@count > 0"
+            - NSExtensionFileProviderActionName: Unlock File
+              NSExtensionFileProviderActionIdentifier: com.nextcloud.desktopclient.FileProviderExt.UnlockAction
+              NSExtensionFileProviderActionActivationRule: "fileproviderItems.@count == 1 AND SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayUnlock == true ).@count > 0"
             - NSExtensionFileProviderActionName: Always Keep Downloaded
               NSExtensionFileProviderActionIdentifier: com.nextcloud.desktopclient.FileProviderExt.KeepDownloadedAction
               NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayKeepDownloaded == true ).@count > 0"
@@ -148,12 +160,6 @@ targets:
             - NSExtensionFileProviderActionName: Remove Downloaded Items
               NSExtensionFileProviderActionIdentifier: com.nextcloud.desktopclient.FileProviderExt.EvictDescendantsAction
               NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayEvictDescendants == true ).@count > 0"
-            - NSExtensionFileProviderActionName: Open in Browser
-              NSExtensionFileProviderActionIdentifier: com.nextcloud.desktopclient.FileProviderExt.OpenInBrowserAction
-              NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayOpenInBrowser == true ).@count > 0"
-            - NSExtensionFileProviderActionName: Copy Link
-              NSExtensionFileProviderActionIdentifier: com.nextcloud.desktopclient.FileProviderExt.CopyInternalLinkAction
-              NSExtensionFileProviderActionActivationRule: "SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayCopyInternalLink == true ).@count > 0"
     entitlements:
       path: Generated/Extension.entitlements
       properties:
@@ -176,6 +182,7 @@ targets:
       - App/EngineConnection.swift
       - App/EngineReceiver.swift
       - App/FileDecisions.swift
+      - App/FolderRebuild.swift
       - App/FolderRemoval.swift
       - App/ItemOffer.swift
       - App/PendingActionsController.swift

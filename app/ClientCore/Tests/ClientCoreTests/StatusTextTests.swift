@@ -206,4 +206,9 @@ struct StatusTextTests {
         context.lastChange = now.addingTimeInterval(-120)
         #expect(StatusText.detail(.upToDate, progress: nil, context: context, now: now) == "Last change 2 minutes ago")
     }
+
+    @Test func theSignInWindowIsTitledAfterWhatItDoes() {
+        #expect(StatusText.addAccountTitle(isSigningIn: false) == "Add Account")
+        #expect(StatusText.addAccountTitle(isSigningIn: true) == "Sign In Again")
+    }
 }

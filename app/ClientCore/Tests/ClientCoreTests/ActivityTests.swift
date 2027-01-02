@@ -174,6 +174,22 @@ struct ActivityTests {
         #expect(row.buttons.map(\.action) == [.showFolder(URL(filePath: "/kept")), .dismissPreserved(files.id)])
     }
 
+    @Test func aKeptFolderThatIsNotAtItsPlaceIsSaidSoAndCanBeDismissed() {
+        let location = URL(filePath: "/kept")
+        let files = [
+            PreservedFiles(accountName: "Ana", server: "cloud.example.com", location: location),
+            PreservedFiles(
+                accountName: "Bea", server: "cloud.example.com", location: location, message: "Removed.", isWipeOrder: true
+            ),
+        ]
+
+        let list = ActivityRow.rows(of: [], preserved: files) { $0 == location }
+
+        #expect(list.map(\.detail) == ["Not found at “/kept”.", "Removed."])
+        #expect(list.map(\.note) == [nil, "Not found at “/kept”."])
+        #expect(list.map { $0.buttons.map(\.action) } == files.map { [.dismissPreserved($0.id)] })
+    }
+
     @Test func aFolderWithoutFilesIsNotSaidToHoldThem() throws {
         let files = PreservedFiles(
             accountName: "Ana", server: "cloud.example.com", location: URL(filePath: "/kept"), holdsNoFiles: true
@@ -210,6 +226,51 @@ struct ActivityTests {
     @Test func aFolderTheServerNoLongerHasIsNotSaidToBeTriedAgain() {
         let problem = SyncProblem(path: "Gone", name: "Gone", failure: .neverDownloaded, isReading: true)
         #expect(problem.reason == "This cannot be opened. The server no longer has it, and it is not on this Mac.")
+    }
+
+    @Test func needsAttentionListsQuestionsThenProblemsThenNotices() {
+        let kept = PreservedFiles(accountName: "Old", server: "cloud.example.com", location: URL(filePath: "/kept"))
+        let failed = PreservedFiles(
+            accountName: "Bea", server: "cloud.example.com", location: nil, message: "Its app password still works."
+        )
+        var first = AccountActivity(id: UUID(), name: "Ana")
+        first.databaseLosses = .init(items: 1)
+        first.problems = [SyncProblem(path: "b", name: "b", reason: "refused", itemIdentifier: "2")]
+        var second = AccountActivity(id: UUID(), name: "Team")
+        second.questions = [question(.notPermitted)]
+        second.unlistedQuestions = 1
+
+        let list = ActivityRow.rows(of: [first, second], preserved: [kept, failed])
+
+        #expect(list.map(\.name) == ["Plan.pdf", "Team", "b", "Removing “Bea”", "Ana", "Files kept from “Old”"])
+        #expect(list.map(\.urgency) == [.question, .question, .problem, .problem, .notice, .notice])
+    }
+
+    @Test func aLongNeedsAttentionShowsThreeRowsAndSaysHowManyThereAre() {
+        let kept = (0 ..< 14).map { index in
+            PreservedFiles(accountName: "Old \(index)", server: "cloud.example.com", location: URL(filePath: "/\(index)"))
+        }
+        let list = rows({ _ in }, preserved: kept)
+
+        let short = ShortList(list, showsAll: false)
+        #expect(short.rows == Array(list.prefix(3)))
+        #expect(short.toggle?.title == "Show All (14)")
+        #expect(short.toggle?.accessibilityLabel == "Show All (14), 11 hidden in Needs Attention")
+
+        let all = ShortList(list, showsAll: true)
+        #expect(all.rows == list)
+        #expect(all.toggle?.title == "Show Less")
+        #expect(all.toggle?.accessibilityLabel == "Show Less of Needs Attention")
+    }
+
+    @Test(arguments: [0, 3, 4])
+    func onlyMoreThanThreeRowsAreCut(count: Int) {
+        let kept = (0 ..< count).map { index in
+            PreservedFiles(accountName: "Old \(index)", server: nil, location: URL(filePath: "/\(index)"))
+        }
+        let short = ShortList(rows({ _ in }, preserved: kept), showsAll: false)
+        #expect(short.rows.count == min(count, 3))
+        #expect((short.toggle != nil) == (count > 3))
     }
 
     @Test func problemsOfTheAppComeFirst() {

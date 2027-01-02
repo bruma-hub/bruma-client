@@ -63,6 +63,10 @@ extension NSFileProviderService: EngineService {}
     func acknowledgeDatabaseLosses(_ losses: DatabaseProblem.Losses) async throws
     /// Asks macOS once more for the items of the folder, while the engine waits for them.
     func offerItemsAgain() async throws
+    /// Whether the account's folder is kept downloaded as a whole; nil if the engine cannot tell.
+    func keepsEverythingDownloaded() async -> Bool?
+    /// Returns once everything is listed, which can take long.
+    func setKeepsEverythingDownloaded(_ keeps: Bool) async throws
     func deletePassword() async -> Bool
     func invalidate()
 }
@@ -82,6 +86,8 @@ extension NSFileProviderService: EngineService {}
     private static let livenessLimit = Duration.seconds(2)
     // The engine answers after asking the server once, which can take a minute, and may finish another attempt first.
     private static let setupLimit = Duration.seconds(130)
+    /// Keeping everything lists every folder of the account first.
+    private static let listingLimit = Duration.seconds(86400)
     /// The engine can have to download the server's version.
     private static let comparisonLimit = Duration.seconds(1800)
 
@@ -238,6 +244,27 @@ extension NSFileProviderService: EngineService {}
         } catch {
             logger.error("The engine did not list the recent transfers: \(error.logCode, privacy: .public)")
             return nil
+        }
+    }
+
+    func keepsEverythingDownloaded() async -> Bool? {
+        do {
+            return try await ask(within: requestLimit) { (service, reply: Reply<Bool>) in
+                service.getKeepsEverythingDownloaded { keeps in
+                    reply.finish(keeps.map { .success($0.boolValue) } ?? .failure(EngineError.serviceUnavailable))
+                }
+            }
+        } catch {
+            logger.error("The engine did not tell whether everything is kept: \(error.logCode, privacy: .public)")
+            return nil
+        }
+    }
+
+    func setKeepsEverythingDownloaded(_ keeps: Bool) async throws {
+        try await ask(within: Self.listingLimit) { (service, reply: Reply<Void>) in
+            service.setKeepsEverythingDownloaded(keeps) { error in
+                reply.finish(error.map { .failure($0) } ?? .success(()))
+            }
         }
     }
 

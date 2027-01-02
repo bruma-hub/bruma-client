@@ -33,17 +33,28 @@ enum FolderRemovalError: LocalizedError, Equatable {
     case folderUnreadable(name: String)
     case notLocated
     case notSaved
+    /// A file which exists only on this Mac could not be copied before the removal.
+    case notCopied(path: String)
+    /// Nothing tells what a folder that is turned off holds.
+    case turnedOff
 
-    var errorDescription: String? {
+    var errorDescription: String? { message(outcome: "The account was not removed") }
+
+    /// - Parameter outcome: What did not happen.
+    func message(outcome: String) -> String {
         switch self {
             case let .unreadable(path):
-                "The account was not removed, because “\(path)” could not be read and can hold something that exists only on this Mac. Select it in Finder and choose File > Get Info to change its permissions, or move it out of the folder. Then try again."
+                "\(outcome), because “\(path)” could not be read and can hold something that exists only on this Mac. Select it in Finder and choose File > Get Info to change its permissions, or move it out of the folder. Then try again."
             case let .folderUnreadable(name):
-                "The account was not removed, because its folder “\(name)” could not be read and can hold something that exists only on this Mac. Select it in Finder and choose File > Get Info to change its permissions. Then try again."
+                "\(outcome), because its folder “\(name)” could not be read and can hold something that exists only on this Mac. Select it in Finder and choose File > Get Info to change its permissions. Then try again."
             case .notLocated:
-                "The account was not removed, because macOS did not say where its folder is. Try again later."
+                "\(outcome), because macOS did not say where its folder is. Try again later."
             case .notSaved:
-                "The account was not removed, because the app could not save what it has to put back afterwards. Make sure that this Mac has enough free space, and try again."
+                "\(outcome), because the app could not save what it has to put back afterwards. Make sure that this Mac has enough free space, and try again."
+            case let .notCopied(path):
+                "\(outcome), because “\(path)” exists only on this Mac and could not be copied first. Make sure that it can be read and that this Mac has enough free space, and try again."
+            case .turnedOff:
+                "\(outcome), because the folder is turned off, so that it cannot be checked. Turn it on in System Settings, and try again."
         }
     }
 }
@@ -57,22 +68,31 @@ struct FolderRemover: Sendable {
     let locate: @Sendable (AccountFolder) async throws -> URL
     /// Returns where macOS kept the files that were not uploaded.
     let remove: @Sendable (AccountFolder) async throws -> URL?
+    var isUnsent: @Sendable (URL) throws -> Bool = { try UnpreservedItems.isUnsent($0) }
 
-    @concurrent func removeFolder(id: UUID) async throws -> RemovedFolder {
+    /// - Parameter savingFiles: Copies the files which exist only on this Mac before the removal, and puts back what
+    ///   macOS did not keep. The folder then has to be turned on.
+    @concurrent func removeFolder(id: UUID, savingFiles: Bool = false) async throws -> RemovedFolder {
         let earlier = Removal.saved(in: directory).filter { $0.folderID == id }
         guard let folder = try await find() else {
             // An earlier try failed although the folder was gone.
             var unfinished = earlier.first { $0.step == .planned } ?? earlier.first
             return unfinished?.finish(in: directory) ?? RemovedFolder(id: UUID(), folderID: id, name: "")
         }
+        if savingFiles, !folder.isEnabled { throw FolderRemovalError.turnedOff }
+        let removalID = UUID()
+        let copies = Removal.copies(of: removalID, in: directory)
+        var isPlanned = false
+        defer { if !isPlanned { try? FileManager.default.removeItem(at: copies) } }
         // macOS does not say where a folder is that is turned off.
-        let items = folder.isEnabled ? try await readItems(of: folder) : nil
-        var removal = Removal(folderID: id, name: folder.domain.displayName, items: items)
+        let items = folder.isEnabled ? try await readItems(of: folder, copyingTo: savingFiles ? copies : nil) : nil
+        var removal = Removal(id: removalID, folderID: id, name: folder.domain.displayName, items: items)
         do {
             try removal.save(in: directory)
         } catch {
             throw FolderRemovalError.notSaved
         }
+        isPlanned = true
         // If what the folder holds was read again, the earlier records of it have nothing this one lacks.
         if items != nil {
             for failed in earlier where failed.step == .planned { try? Self.forgetRemoval(failed.id, in: directory) }
@@ -85,7 +105,7 @@ struct FolderRemover: Sendable {
         return removal.finish(in: directory) ?? RemovedFolder(id: removal.id, folderID: id, name: removal.name)
     }
 
-    private func readItems(of folder: AccountFolder) async throws -> UnpreservedItems {
+    private func readItems(of folder: AccountFolder, copyingTo copies: URL?) async throws -> UnpreservedItems {
         let location: URL
         do {
             location = try await locate(folder)
@@ -95,18 +115,28 @@ struct FolderRemover: Sendable {
             throw FolderRemovalError.notLocated
         }
         return try location.whileAccessing {
+            let items: UnpreservedItems
             do {
-                return try UnpreservedItems(in: location)
+                items = try UnpreservedItems(in: location, isUnsent: copies == nil ? nil : isUnsent)
             } catch let error as UnpreservedItems.Unreadable {
                 throw error.path.isEmpty
                     ? FolderRemovalError.folderUnreadable(name: location.lastPathComponent) : .unreadable(path: error.path)
             }
+            if let copies {
+                do {
+                    try items.copyFiles(from: location, to: copies)
+                } catch let error as UnpreservedItems.Unreadable {
+                    throw FolderRemovalError.notCopied(path: error.path)
+                }
+            }
+            return items
         }
     }
 
     /// Finishes the removals that an earlier run of the app did not, and returns their results.
     @concurrent static func finishRemovals(in directory: URL, existing: Set<UUID>) async -> [RemovedFolder] {
-        Removal.saved(in: directory).compactMap { saved in
+        Removal.discardUnrecordedCopies(in: directory)
+        return Removal.saved(in: directory).compactMap { saved in
             var removal = saved
             if removal.step == .planned, existing.contains(removal.folderID) {
                 try? forgetRemoval(removal.id, in: directory)
@@ -122,9 +152,11 @@ struct FolderRemover: Sendable {
     }
 
     static func forgetRemoval(_ id: UUID, in directory: URL) throws {
-        do {
-            try FileManager.default.removeItem(at: Removal.file(of: id, in: directory))
-        } catch CocoaError.fileNoSuchFile {}
+        for item in [Removal.copies(of: id, in: directory), Removal.file(of: id, in: directory)] {
+            do {
+                try FileManager.default.removeItem(at: item)
+            } catch CocoaError.fileNoSuchFile {}
+        }
     }
 }
 
@@ -154,14 +186,17 @@ private struct Removal: Codable {
 
     var folderID: UUID { folder ?? id }
 
-    init(folderID: UUID, name: String, items: UnpreservedItems?) {
-        id = UUID()
+    init(id: UUID, folderID: UUID, name: String, items: UnpreservedItems?) {
+        self.id = id
         folder = folderID
         self.name = name
         self.items = items
     }
 
     static func file(of id: UUID, in directory: URL) -> URL { directory.appending(path: "\(id.uuidString).json") }
+
+    /// Where the files are copied before the removal.
+    static func copies(of id: UUID, in directory: URL) -> URL { directory.appending(path: "\(id.uuidString).copies") }
 
     static func saved(in directory: URL) -> [Removal] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -173,6 +208,15 @@ private struct Removal: Codable {
                     .error("Could not read a removal: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
                 return nil
             }
+        }
+    }
+
+    /// A record is saved before its folder is removed, so the files of copies without one are still in the folder.
+    static func discardUnrecordedCopies(in directory: URL) {
+        let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for copies in items where copies.pathExtension == "copies" {
+            let record = copies.deletingPathExtension().appendingPathExtension("json")
+            if !FileManager.default.fileExists(atPath: record.path) { try? FileManager.default.removeItem(at: copies) }
         }
     }
 
@@ -195,18 +239,28 @@ private struct Removal: Codable {
         }
         let ownFolder = directory.appending(path: id.uuidString)
         let target = location ?? ownFolder
+        let copies = Self.copies(of: id, in: directory)
         if step != .finished || !lostItems.isEmpty {
-            lostItems = target.whileAccessing { items?.restore(in: target) ?? [] }
+            lostItems = target.whileAccessing { items?.restore(in: target, copies: copies) ?? [] }
             // After a restart the sandbox keeps the app out of the folder macOS made.
             if !lostItems.isEmpty, location != nil, let items {
-                let missing = Set(items.restore(in: ownFolder)).intersection(lostItems)
+                let missing = Set(items.restore(in: ownFolder, copies: copies)).intersection(lostItems)
                 if missing.count < lostItems.count { separateItems = ownFolder }
                 lostItems = missing.sorted()
+            }
+            // A copy which could not be placed anywhere stays, under a name nothing deletes.
+            let unplaced = Set(lostItems).intersection(items?.files ?? [])
+            let leftovers = directory.appending(path: "\(id.uuidString).unplaced")
+            if !unplaced.isEmpty, (try? FileManager.default.moveItem(at: copies, to: leftovers)) != nil {
+                separateItems = leftovers
+                lostItems.removeAll { unplaced.contains($0) }
+            } else if unplaced.isEmpty {
+                try? FileManager.default.removeItem(at: copies)
             }
         }
 
         // Without a location of macOS the folder is the app's own, which only gets links and empty folders.
-        let holdsNoFiles = holdsNoFiles ?? location.map { url in url.whileAccessing { !url.mayHoldFiles } } ?? true
+        let holdsNoFiles = holdsNoFiles ?? (target.exists ? target.whileAccessing { !target.mayHoldFiles } : location == nil)
         self.holdsNoFiles = holdsNoFiles
 
         var notes: Set<PreservedFiles.Note> = []

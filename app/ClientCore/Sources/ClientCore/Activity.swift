@@ -75,8 +75,18 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// The order within Needs Attention.
+    public enum Urgency: CaseIterable, Sendable {
+        /// Waits for an answer.
+        case question
+        case problem
+        /// Only informs.
+        case notice
+    }
+
     public let id: String
     public let section: Section
+    public var urgency = Urgency.problem
     /// Nil if it belongs to no account that still exists.
     public var account: UUID?
     public let name: String
@@ -94,11 +104,13 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
     /// The number by which the server's web pages know the file.
     public var browserFileID: String?
 
-    /// In the order of the sections.
+    /// In the order of the sections, and within one by urgency.
     ///
     /// - Parameter appProblems: What concerns the list of accounts or of preserved files.
+    /// - Parameter isMissing: Whether nothing is at a folder of preserved files.
     public static func rows(
-        of accounts: [AccountActivity], preserved: [PreservedFiles] = [], appProblems: [String] = [], now: Date = .now
+        of accounts: [AccountActivity], preserved: [PreservedFiles] = [], appProblems: [String] = [], now: Date = .now,
+        isMissing: (URL) -> Bool = { _ in false }
     ) -> [ActivityRow] {
         var rows = appProblems.enumerated().map { index, problem in
             ActivityRow(id: "app-\(index)", section: .needsAttention, name: "Accounts", detail: problem)
@@ -111,14 +123,15 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             rows += own
         }
         rows += recentRows(of: accounts, now: now)
-        // After the accounts: these rows ask for nothing, and many of them push a question out of sight.
         rows += preserved.map { files in
             // Equal names of different servers cannot be told apart by their names.
             let isShared = preserved.contains { $0.accountName == files.accountName && $0.server != files.server }
             let name = isShared ? files.server.map { "“\(files.accountName)” — \($0)" } : nil
-            return row(for: files, account: name ?? "“\(files.accountName)”")
+            return row(for: files, account: name ?? "“\(files.accountName)”", isMissing: files.location.map(isMissing) == true)
         }
-        return Section.allCases.flatMap { section in rows.filter { $0.section == section } }
+        return Section.allCases.flatMap { section in
+            Urgency.allCases.flatMap { urgency in rows.filter { $0.section == section && $0.urgency == urgency } }
+        }
     }
 
     /// One list for all accounts, the latest first.
@@ -165,6 +178,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
                 id: "losses-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
                 detail: "The repair lost \(lost). No file on this Mac was deleted."
             )
+            row.urgency = .notice
             row.buttons = [ActivityButton(title: "Dismiss", action: .dismissLosses)]
             rows.append(row)
         }
@@ -181,6 +195,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
                 id: "more-questions-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
                 detail: "\(account.unlistedQuestions) more \(more) not listed here."
             )
+            row.urgency = .question
             row.buttons = [ActivityButton(title: "Show Next", action: .showNextQuestions)]
             rows.append(row)
         }
@@ -284,6 +299,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             account: account.id, name: question.name, path: question.path, itemIdentifier: question.id,
             detail: question.text
         )
+        row.urgency = .question
         row.browserFileID = browserFileID(of: question.id)
         row.buttons = question.choices.map { choice in
             let action: ActivityAction = switch choice {
@@ -312,6 +328,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             id: "database-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
             detail: problem.text(account: account.name), note: problem.summary
         )
+        row.urgency = .question
         row.buttons = problem.choices.map { choice in
             var button = ActivityButton(title: title(of: choice), action: .answerDatabase(choice))
             let loses = switch (choice, problem.kind) {
@@ -338,13 +355,18 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
         }
     }
 
-    private static func row(for files: PreservedFiles, account: String) -> ActivityRow {
+    private static func row(for files: PreservedFiles, account: String, isMissing: Bool) -> ActivityRow {
+        let missing = isMissing ? files.location.map { "Not found at “\($0.path(percentEncoded: false))”." } : nil
+        // Nil where there is nothing to open.
+        let shown = isMissing ? nil : files.location
         if files.isWipeOrder, let message = files.message {
             var row = ActivityRow(
                 id: "preserved-\(files.id)", section: .needsAttention, name: "\(account) removed by your server",
                 detail: message
             )
-            if let folder = files.location { row.buttons.append(ActivityButton(title: "Show in Finder", action: .showFolder(folder))) }
+            row.urgency = .notice
+            row.note = missing
+            if let folder = shown { row.buttons.append(ActivityButton(title: "Show in Finder", action: .showFolder(folder))) }
             row.buttons.append(ActivityButton(title: "Dismiss", action: .dismissPreserved(files.id)))
             return row
         }
@@ -355,13 +377,14 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             )
         }
         let subject = files.holdsNoFiles ? "Links and empty folders are" : "They are"
-        let location = files.location.map { "\(subject) in “\($0.path(percentEncoded: false))”." }
+        let location = missing ?? files.location.map { "\(subject) in “\($0.path(percentEncoded: false))”." }
         var row = ActivityRow(
             id: "preserved-\(files.id)", section: .needsAttention,
             name: "\(files.holdsNoFiles ? "Links and folders" : "Files") kept from \(account)",
             detail: [location, files.problem].compactMap(\.self).joined(separator: " ")
         )
-        if let folder = files.location {
+        row.urgency = .notice
+        if let folder = shown {
             row.note = PreservedFiles.hiddenFilesNote
             row.buttons.append(ActivityButton(title: "Show in Finder", action: .showFolder(folder)))
         }
@@ -401,5 +424,30 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             case .deletion: "Will be deleted when the server is available."
             case .change: "Will be changed when the server is available."
         }
+    }
+}
+
+/// A section cut to its first rows, and the row that shows the rest or hides it again.
+public struct ShortList: Sendable {
+    public struct Toggle: Sendable {
+        public let title, accessibilityLabel: String
+    }
+
+    private static let limit = 3
+
+    public let rows: [ActivityRow]
+    /// Nil if nothing is cut.
+    public let toggle: Toggle?
+
+    public init(_ rows: [ActivityRow], showsAll: Bool) {
+        let hidden = rows.count - Self.limit
+        guard hidden > 0, let section = rows.first?.section.title else {
+            self.rows = rows
+            toggle = nil
+            return
+        }
+        self.rows = showsAll ? rows : Array(rows.prefix(Self.limit))
+        let title = showsAll ? "Show Less" : "Show All (\(rows.count))"
+        toggle = Toggle(title: title, accessibilityLabel: showsAll ? "\(title) of \(section)" : "\(title), \(hidden) hidden in \(section)")
     }
 }

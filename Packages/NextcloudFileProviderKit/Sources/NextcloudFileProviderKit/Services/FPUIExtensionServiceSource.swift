@@ -5,6 +5,7 @@ import FileProvider
 import Foundation
 import NextcloudCapabilitiesKit
 import NextcloudKit
+import NextcloudShareWire
 import OSLog
 
 class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCListenerDelegate, FPUIExtensionService {
@@ -93,46 +94,125 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
         return completePath.replacingOccurrences(of: baseUrl, with: "") as NSString
     }
 
-    func presentUnifiedSharingDialog(identifier: NSFileProviderItemIdentifier, localPath: NSString) async -> Bool {
-        guard let account = fpExtension.ncAccount else {
-            logger.error("Could not present unified sharing because the account is unavailable.", [.item: identifier])
-            return false
+    /// Bruma shows its own sheet in every case.
+    func presentUnifiedSharingDialog(identifier _: NSFileProviderItemIdentifier, localPath _: NSString) async -> Bool {
+        false
+    }
+
+    // MARK: - Shares
+
+    /// An item which may be shared, and what the requests about its shares need.
+    private struct Shareable {
+        var item: SendableItemMetadata
+        var path: String
+        var account: Account
+        var requests: ShareRequests
+
+        var permissions: Int { ShareRules.itemPermissions(item.permissions.uppercased()) }
+    }
+
+    private func shareableItem(_ identifier: NSFileProviderItemIdentifier) throws -> Shareable {
+        guard !fpExtension.blockSync, let account = fpExtension.ncAccount else {
+            throw CommandRefusal.unreachable
         }
 
-        guard let dbManager = fpExtension.dbManager,
-              let metadata = dbManager.itemMetadataForRemoteAction(identifier),
-              !metadata.fileId.isEmpty
+        guard identifier != .rootContainer, identifier != .trashContainer,
+              let item = fpExtension.usableDatabase?.itemMetadataForRemoteAction(identifier),
+              item.uploaded, !item.isTrashed, !item.isLockFileOfLocalOrigin,
+              item.permissions.uppercased().contains("R"),
+              let path = account.filesRootRelativePath(for: item.remotePath(), sourceMetadata: item)
         else {
-            logger.error("Could not present unified sharing because the item metadata or numeric file id is unavailable.", [.item: identifier])
-            return false
+            throw CommandRefusal.refused
         }
 
-        let (_, capabilities, _, error) = await fpExtension.remote.fetchCapabilities(account: account, options: .init(), taskHandler: { _ in })
-        guard error == .success else {
-            logger.error("Could not determine whether unified sharing is supported.", [.item: identifier, .error: error])
-            return false
+        let requests = ShareRequests(remote: fpExtension.remote, account: account, log: fpExtension.log)
+        return Shareable(item: item, path: "/" + path, account: account, requests: requests)
+    }
+
+    /// `nil` for a server without sharing.
+    private func sharingCapabilities(_ account: Account) async throws -> FilesSharing? {
+        guard let capabilities = await fpExtension.remote.currentCapabilities(account: account).capabilities else {
+            throw CommandRefusal.unreachable
         }
 
-        guard capabilities?.sharing != nil else {
-            logger.info("Unified sharing is not supported; using the legacy sharing interface.", [.item: identifier])
-            return false
+        return capabilities.filesSharing
+    }
+
+    /// A share of the item which the account's user created.
+    private func ownShare(_ id: String, of shareable: Shareable) async throws -> ListedShare {
+        guard let share = try await shareable.requests.shares(of: shareable.path).managed.first(where: { $0.summary.id == id }), share.summary.isMine else {
+            throw CommandRefusal.refused
         }
 
-        guard let app = fpExtension.app else {
-            logger.error("Could not present unified sharing because the main app connection is unavailable.", [.item: identifier])
-            return false
+        return share
+    }
+
+    func sheetInfo(identifier: NSFileProviderItemIdentifier) async throws -> Data {
+        let shareable = try shareableItem(identifier)
+        let sharing = try await sharingCapabilities(shareable.account)
+        let link = sharing?.publicLink
+        let canEdit = ShareRules.canEdit(shareable.permissions)
+        let others = sharing?.apiEnabled == true ? try await shareable.requests.shares(of: shareable.path).others : 0
+
+        return try JSONEncoder().encode(ShareSheetInfo(
+            name: shareable.item.fileName,
+            isFolder: shareable.item.directory,
+            canShare: sharing?.apiEnabled == true,
+            linkAllowed: link?.enabled == true,
+            editingAllowed: canEdit,
+            passwordEnforced: link?.passwordEnforced == true,
+            expiryEnforced: link?.expireDateEnforced == true,
+            expiryDays: link?.expireDateEnforced == true ? link?.expireDateDays : nil,
+            minimumSearchLength: sharing?.sharee?.minSearchStringLength ?? 0,
+            linkEditingAllowed: canEdit && (!shareable.item.directory || link?.allowUpload == true),
+            otherShares: others
+        ))
+    }
+
+    func shares(identifier: NSFileProviderItemIdentifier) async throws -> Data {
+        let shareable = try shareableItem(identifier)
+        return try await JSONEncoder().encode(shareable.requests.shares(of: shareable.path).managed.map(\.summary))
+    }
+
+    func searchSharees(identifier: NSFileProviderItemIdentifier, text: String) async throws -> Data {
+        let shareable = try shareableItem(identifier)
+        return try await JSONEncoder().encode(shareable.requests.sharees(matching: text, isFolder: shareable.item.directory))
+    }
+
+    func create(identifier: NSFileProviderItemIdentifier, draft: Data) async throws -> Data {
+        let shareable = try shareableItem(identifier)
+        let wanted = try JSONDecoder().decode(ShareDraft.self, from: draft)
+
+        let permissions = if wanted.kind == .link {
+            ShareRules.linkPermissions(allowsEditing: wanted.allowsEditing, item: shareable.permissions, isFolder: shareable.item.directory)
+        } else {
+            try await ShareRules.newRecipientPermissions(
+                defaults: sharingCapabilities(shareable.account)?.defaultPermissions ?? 0, allowsEditing: wanted.allowsEditing,
+                item: shareable.permissions, isFolder: shareable.item.directory
+            )
         }
 
-        guard let current = dbManager.itemMetadataForRemoteAction(identifier), !current.fileId.isEmpty else { return false }
+        return try await JSONEncoder().encode(shareable.requests.create(wanted, of: shareable.path, permissions: permissions))
+    }
 
-        let domainIdentifier = fpExtension.domain.identifier.rawValue
-        app.presentUnifiedSharing(
-            forItem: current.fileId,
-            localPath: localPath as String,
-            remoteItemPath: current.path,
-            forDomainIdentifier: domainIdentifier
-        )
-        logger.info("Asked the main app to present unified sharing.", [.item: identifier, .domain: fpExtension.domain.identifier])
-        return true
+    func update(identifier: NSFileProviderItemIdentifier, change: Data) async throws {
+        let shareable = try shareableItem(identifier)
+        let wanted = try JSONDecoder().decode(ShareChange.self, from: change)
+        let share = try await ownShare(wanted.id, of: shareable)
+        guard wanted.allowsEditing == nil || share.summary.canChangeEditing else {
+            throw CommandRefusal.refused
+        }
+
+        let permissions = wanted.allowsEditing.map {
+            ShareRules.changedPermissions(share.permissions, allowsEditing: $0, item: shareable.permissions, isFolder: shareable.item.directory)
+        }
+
+        try await shareable.requests.update(wanted.id, permissions: permissions, password: wanted.password, expiry: wanted.expiry)
+    }
+
+    func delete(identifier: NSFileProviderItemIdentifier, shareID: String) async throws {
+        let shareable = try shareableItem(identifier)
+        _ = try await ownShare(shareID, of: shareable)
+        try await shareable.requests.delete(shareID)
     }
 }

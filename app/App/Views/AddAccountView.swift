@@ -150,6 +150,8 @@ struct AddAccountWindow: View {
                 cancel: { close() }, done: { close() }
             )
         )
+        // Over the title of the scene, which also names its command in the Window menu.
+        .navigationTitle(StatusText.addAccountTitle(isSigningIn: request.signingIn != nil))
         .onAppear { prepare() }
         .onChange(of: request.number) { prepare() }
         .onDisappear {

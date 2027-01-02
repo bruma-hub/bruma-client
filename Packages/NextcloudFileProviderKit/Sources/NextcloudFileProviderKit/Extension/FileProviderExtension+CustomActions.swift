@@ -60,6 +60,17 @@ extension FileProviderExtension: NSFileProviderCustomAction {
                     return Progress()
                 }
 
+                guard itemIdentifier != .rootContainer else {
+                    guard let app = connectedApp else {
+                        completionHandler(Self.appNotRunningError)
+                        return Progress()
+                    }
+
+                    app.openItemInBrowser("", remoteItemPath: "/", forDomainIdentifier: domain.identifier.rawValue)
+                    completionHandler(nil)
+                    return Progress()
+                }
+
                 guard let dbManager = usableDatabase else {
                     logger.error("Cannot fetch metadata for open in browser action due to database manager not being available.", [.item: itemIdentifier])
                     completionHandler(ErrorPolicy.error(for: .menuCommand))
@@ -127,6 +138,8 @@ extension FileProviderExtension: NSFileProviderCustomAction {
                 completionHandler(nil)
 
                 return Progress()
+            case .lock, .unlock:
+                return performLockAction(locking: actionIdentifier == .lock, onItemsWithIdentifiers: itemIdentifiers, completionHandler: completionHandler)
             case .keepDownloaded:
                 return performKeepDownloadedAction(keepDownloaded: true, onItemsWithIdentifiers: itemIdentifiers, completionHandler: completionHandler)
             case .evictAutomatically:

@@ -62,18 +62,24 @@ public struct PreservedFiles: Codable, Identifiable, Hashable, Sendable {
         self.removalID = removalID
     }
 
+    /// False also if that cannot be found out, as without the right to look.
+    public static func isMissing(_ folder: URL) -> Bool {
+        var status = stat()
+        return lstat(folder.path(percentEncoded: false), &status) != 0 && errno == ENOENT
+    }
+
     /// What can be missing, in words for the user.
     public var problem: String? {
         var problems: [String] = []
         if let separateItems {
             problems.append(
-                "Some links or empty folders could not be put back into their places. They are in “\(separateItems.path(percentEncoded: false))”."
+                "Some files, links or empty folders could not be put back into their places. They are in “\(separateItems.path(percentEncoded: false))”."
             )
         }
         if !lostItems.isEmpty {
             let others = lostItems.count - 3
             problems.append(
-                "Some links or empty folders could not be kept: \(lostItems.prefix(3).joined(separator: ", "))"
+                "Some files, links or empty folders could not be kept: \(lostItems.prefix(3).joined(separator: ", "))"
                     + (others > 0 ? " and \(others) more." : ".")
             )
         }

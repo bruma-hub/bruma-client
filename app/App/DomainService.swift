@@ -15,6 +15,9 @@ protocol FolderService: Sendable {
     func addFolder(id: UUID, displayName: String) async throws
     /// Keeps the files that were not uploaded yet. Throws without removing the folder if it cannot be read.
     func removeFolder(id: UUID) async throws -> RemovedFolder
+    /// As `removeFolder`, for a folder that is added again: it also copies first what exists only on this Mac, and
+    /// refuses a folder that is turned off.
+    func removeFolderToRebuild(id: UUID) async throws -> RemovedFolder
     /// Removes the folder with everything in it, also what was not uploaded. Only for a wipe the server ordered.
     func eraseFolder(id: UUID) async throws
     /// The results of removals that an earlier run of the app did not finish or could not record.
@@ -76,13 +79,19 @@ struct DomainService: FolderService {
         try await NSFileProviderManager.add(domain)
     }
 
-    func removeFolder(id: UUID) async throws -> RemovedFolder {
-        try await FolderRemover(
+    func removeFolder(id: UUID) async throws -> RemovedFolder { try await remover(of: id).removeFolder(id: id) }
+
+    func removeFolderToRebuild(id: UUID) async throws -> RemovedFolder {
+        try await remover(of: id).removeFolder(id: id, savingFiles: true)
+    }
+
+    private func remover(of id: UUID) -> FolderRemover {
+        FolderRemover(
             directory: removalsDirectory,
             find: { try await folders()[id] },
             locate: { try await Self.location(of: .rootContainer, in: manager(of: $0)) },
             remove: { try await NSFileProviderManager.remove($0.domain, mode: .preserveDirtyUserData) }
-        ).removeFolder(id: id)
+        )
     }
 
     func eraseFolder(id: UUID) async throws {

@@ -346,6 +346,56 @@ struct AccountSessionTests {
         session.stop()
     }
 
+    @Test func theCheckboxShowsWhatTheEngineSays() async throws {
+        world.prepareEngine = { $0.keepsEverything = true }
+        await startAndSettle()
+
+        #expect(await eventually { session.keepsEverything == true })
+        session.stop()
+    }
+
+    @Test func aRefusalToKeepEverythingIsSaidAndTheCheckboxStaysClear() async throws {
+        struct NoRoom: LocalizedError { var errorDescription: String? { "No room." } }
+        world.prepareEngine = { $0.keepFailure = NoRoom() }
+        await startAndSettle()
+        #expect(await eventually { session.keepsEverything == false })
+
+        await session.setKeepsEverything(true)
+
+        #expect(session.keepEverythingFailure == "No room.")
+        #expect(session.keepsEverything == false && session.requestedKeepsEverything == nil)
+        session.stop()
+    }
+
+    @Test func theCheckboxShowsWhatWasAskedWhileEverythingIsListed() async throws {
+        await startAndSettle()
+        let gate = StepGate()
+        try engine.whileKeeping = { await gate.wait() }
+
+        let keeping = Task { await session.setKeepsEverything(true) }
+        #expect(await eventually { session.requestedKeepsEverything == true })
+
+        gate.open()
+        await keeping.value
+        #expect(session.requestedKeepsEverything == nil && session.keepsEverything == true)
+        session.stop()
+    }
+
+    @Test func theStorageSaidLastStaysWhileTheServerDoesNotAnswer() async throws {
+        let storage = Storage(used: 250, total: 1000)
+        world.servers.state.withLock { $0.storage = storage }
+        await startAndSettle()
+        await world.checkClock.settle()
+        #expect(await eventually { session.storage == storage })
+
+        world.servers.state.withLock { $0.checkFailure = .unreachable }
+        await world.checkClock.pass()
+
+        #expect(await eventually { session.status.serverError == .unreachable })
+        #expect(session.storage == storage)
+        session.stop()
+    }
+
     @Test func aThrottlingServerIsAskedLaterAndNothingAsksToSignInAgain() async throws {
         world.prepareEngine = { $0.setup = .answer(.connection) }
         world.servers.state.withLock { $0.failure = .throttled(retryAfter: .seconds(600)) }

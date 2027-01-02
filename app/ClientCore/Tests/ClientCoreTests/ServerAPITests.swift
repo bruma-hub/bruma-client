@@ -39,10 +39,22 @@ struct ServerAPITests {
         #expect(header == "Basic YW5hOmNvbnRyYXNlw7Fh4oKs")
     }
 
+    @Test func readsTheStorageWithTheRootETag() async throws {
+        let quota = "<d:quota-used-bytes>250</d:quota-used-bytes><d:quota-available-bytes>750</d:quota-available-bytes></d:prop>"
+        let http = StubHTTPClient([.status(207, Self.properties.replacingOccurrences(of: "</d:prop>", with: quota))])
+
+        let root = try await api(http).rootFolder(userID: "ana")
+
+        #expect(root == RootFolder(etag: "6571ab", storage: Storage(used: 250, total: 1000)))
+        let body = await String(decoding: http.requests[0].httpBody ?? Data(), as: UTF8.self)
+        #expect(body.contains("<d:quota-used-bytes/>") && body.contains("<d:quota-available-bytes/>"))
+        #expect(await http.requests.count == 1)
+    }
+
     @Test func readsTheRootETag() async throws {
         let http = StubHTTPClient([.status(207, Self.properties)])
 
-        #expect(try await api(http).rootETag(userID: "ana") == "6571ab")
+        #expect(try await api(http).rootFolder(userID: "ana") == RootFolder(etag: "6571ab"))
         let request = try #require(await http.requests.first)
         #expect(request.httpMethod == "PROPFIND")
         #expect(request.value(forHTTPHeaderField: "Depth") == "0")
@@ -53,7 +65,7 @@ struct ServerAPITests {
     @Test(arguments: [("ana maria", "ana%20maria"), ("a@b/c", "a%40b%2Fc")])
     func encodesTheUserIDAsOnePathSegment(userID: String, segment: String) async throws {
         let http = StubHTTPClient([.status(207, Self.properties)])
-        _ = try await api(http).rootETag(userID: userID)
+        _ = try await api(http).rootFolder(userID: userID)
 
         let url = await http.requests[0].url?.absoluteString
         #expect(url == "https://cloud.example.com/nextcloud/remote.php/dav/files/\(segment)/")
@@ -139,7 +151,7 @@ struct ServerAPITests {
         let api = api(StubHTTPClient([.status(status)]))
 
         await #expect(throws: error) { try await api.currentUser() }
-        await #expect(throws: error) { try await api.rootETag(userID: "ana") }
+        await #expect(throws: error) { try await api.rootFolder(userID: "ana") }
         await #expect(throws: error) { try await api.revokePassword() }
     }
 
@@ -177,7 +189,7 @@ struct ServerAPITests {
         let api = api(StubHTTPClient([.status(200, "<html>")]))
 
         await #expect(throws: ServerError.unexpectedResponse(200)) { try await api.currentUser() }
-        await #expect(throws: ServerError.unexpectedResponse(200)) { try await api.rootETag(userID: "ana") }
+        await #expect(throws: ServerError.unexpectedResponse(200)) { try await api.rootFolder(userID: "ana") }
     }
 
     @Test func reportsAServerThatDoesNotAnswer() async {

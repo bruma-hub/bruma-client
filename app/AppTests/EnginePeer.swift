@@ -196,6 +196,14 @@ final class EnginePeer: NSObject, NSXPCListenerDelegate, EngineService, ClientCo
         completionHandler?()
     }
 
+    func getKeepsEverythingDownloaded(completionHandler: (@Sendable (NSNumber?) -> Void)?) {
+        completionHandler?(false)
+    }
+
+    func setKeepsEverythingDownloaded(_: Bool, completionHandler: (@Sendable ((any Error)?) -> Void)?) {
+        completionHandler?(nil)
+    }
+
     func offerItemsAgain(completionHandler: (@Sendable ((any Error)?) -> Void)?) {
         state.withLock { $0.requestsForItems += 1 }
         completionHandler?(nil)

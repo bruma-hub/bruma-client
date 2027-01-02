@@ -86,6 +86,25 @@ extension Item {
         defer { dbManager.lockRequestTurns.end(document.ocId) }
         let targetFileRemotePath = parentItemRemotePath + "/" + targetFileName
 
+        // Asked now, because the person can have locked the file on another device. A lock of this Mac would replace that one.
+        let destination = await remoteInterface.uploadDestination(at: targetFileRemotePath, account: account, taskHandler: { _ in })
+        let currentItem = try? destination.get()?.metadata
+
+        if let currentItem, currentItem.isUserLocked(by: account.id),
+           !dbManager.lockFileHoldsPersonsLock(ofDocument: currentItem.ocId, takenAt: currentItem.lockTime)
+        {
+            logger.info("Not locking a file which the person locked, so that closing it does not unlock it.", [.name: targetFileName])
+            do {
+                try dbManager.replaceLock(of: currentItem.ocId, with: currentItem)
+            } catch {
+                logger.error("Could not store the lock of the document.", [.name: targetFileName, .error: error])
+            }
+            if let domain {
+                FileProviderChangeNotificationInterface(domain: domain, log: log).notifyChange()
+            }
+            return (nil, NSFileProviderError(.excludedFromSync))
+        }
+
         var metadata = SendableItemMetadata(
             ocId: itemTemplate.itemIdentifier.rawValue,
             account: account.ncKitAccount,
@@ -124,12 +143,13 @@ extension Item {
         }
         var errorToReturn: Error?
 
-        let currentItem = try? await remoteInterface.uploadDestination(at: targetFileRemotePath, account: account, taskHandler: { _ in }).get()?.metadata
         if let currentItem {
             dbManager.ownLocks.willLock(currentItem.ocId, version: currentItem.etag)
         }
 
         do {
+            // Without knowing whose lock is there, none is requested.
+            _ = try destination.get()
             let lock = try await remoteInterface.lockUnlockFile(serverUrlFileName: targetFileRemotePath, type: .token, shouldLock: true, account: account, options: .init(), taskHandler: { task in
                 if let domain {
                     NSFileProviderManager(for: domain)?.register(
@@ -143,6 +163,10 @@ extension Item {
             // The server can accept a lock without telling its token.
             metadata.lockToken = lock?.token ?? ""
             metadata.lockTime = lock?.time
+            // Only a server without lock types gives a lock file a person's lock. Elsewhere such an answer is the lock the person has.
+            if await !NKCapabilities.shared.getCapabilities(for: account.ncKitAccount).filesLockTypes {
+                metadata.lockOwnerType = lock?.ownerType.rawValue
+            }
             dbManager.addItemMetadata(metadata)
 
             if let lock {
@@ -297,10 +321,15 @@ extension Item {
         return document.deleted ? nil : document
     }
 
+    /// On a server without lock types this lock file got a person's lock, which only its time tells from one the person put there.
+    private func gotPersonsLock(_ document: SendableItemMetadata) -> Bool {
+        metadata.lockOwnerType == NKLockType.user.rawValue && metadata.lockTime != nil && document.lockTime == metadata.lockTime
+    }
+
     /// Whether the server lists the lock this lock file got. Another device of the same user can have taken a new one. If it took it while ours was held, the server only extended ours, and both share it.
     private func isOwnLock(on document: SendableItemMetadata) -> Bool {
         document.lock
-            && document.lockOwnerType == NKLockType.token.rawValue
+            && (document.lockOwnerType == NKLockType.token.rawValue || gotPersonsLock(document))
             && document.lockOwner == account.id
             && (metadata.lockTime == nil || document.lockTime == metadata.lockTime)
     }
@@ -351,29 +380,33 @@ extension Item {
             return error
         }
 
-        // Meanwhile the lock can have ended and somebody else can have locked the file. The server lets the owner of a file release every lock.
-        if attempt == .repeated {
-            switch await remoteInterface.uploadDestination(at: document.remotePath(), account: account, taskHandler: { _ in }) {
-                case let .failure(error):
-                    logger.error("Could not read the lock of the document.", [.name: document.fileName, .error: error])
-                    return error.errorKeepingItem ?? ErrorPolicy.error(for: .unexpectedReply)
-                case let .success(current):
-                    guard let listed = current?.metadata, listed.ocId == document.ocId else {
-                        return ErrorPolicy.error(for: .awaitingListing)
-                    }
+        // Since the last listing the person can have locked the file, and a lock can have ended and somebody else have locked it. The server lets the owner of a file release every lock.
+        switch await remoteInterface.uploadDestination(at: document.remotePath(), account: account, taskHandler: { _ in }) {
+            case let .failure(error):
+                logger.error("Could not read the lock of the document.", [.name: document.fileName, .error: error])
+                return error.errorKeepingItem ?? ErrorPolicy.error(for: .unexpectedReply)
+            case let .success(current):
+                guard let listed = current?.metadata, listed.ocId == document.ocId else {
+                    return ErrorPolicy.error(for: .awaitingListing)
+                }
 
-                    guard isOwnLock(on: listed) else {
-                        logger.info("The lock of this Mac is gone already.", [.name: document.fileName])
-                        do {
-                            try dbManager.replaceLock(of: document.ocId, with: listed)
-                        } catch {
-                            return ErrorPolicy.error(for: .database)
-                        }
-                        deleteRow()
-                        changeNotifier?.notifyChange()
-                        return nil
+                let isPersons = listed.isUserLocked(by: account.id) && !gotPersonsLock(listed)
+
+                // Also a lock somebody else took since ours ended, which the server would let a file's owner release.
+                let isOthers = listed.lockOwner.map { !$0.isEmpty && $0 != account.id } ?? false
+
+                // UNLOCK goes to the lock of this Mac, or on the first attempt to another one a program of the person holds.
+                if !listed.lock || isOthers || isPersons || (attempt == .repeated && !isOwnLock(on: listed)) {
+                    logger.info("Keeping a lock on the document which this lock file did not get.", [.name: document.fileName])
+                    do {
+                        try dbManager.replaceLock(of: document.ocId, with: listed)
+                    } catch {
+                        return ErrorPolicy.error(for: .database)
                     }
-            }
+                    deleteRow()
+                    changeNotifier?.notifyChange()
+                    return nil
+                }
         }
 
         do {

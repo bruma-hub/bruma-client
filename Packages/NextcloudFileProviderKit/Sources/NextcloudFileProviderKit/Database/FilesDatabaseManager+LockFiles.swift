@@ -4,6 +4,7 @@
 
 import Foundation
 import GRDB
+import NextcloudKit
 
 ///
 /// What a lock file of this Mac has done with its document. Its row uses columns the server never fills for a lock file:
@@ -75,6 +76,20 @@ extension FilesDatabaseManager {
         return try autoCADSiblingLockFileNames(of: lockFile.fileName).contains {
             try !others.filter(ItemMetadataRecord.hasLocation(serverUrl: lockFile.serverUrl, fileName: $0)).isEmpty(db)
         }
+    }
+
+    /// Whether a lock file here got the person's lock which is on the document, as happens on a server without lock types.
+    func lockFileHoldsPersonsLock(ofDocument ocId: String, takenAt time: Date?) -> Bool {
+        database.read("Could not read the lock files of a document.") { db in
+            try ItemMetadataRecord
+                .filter(
+                    ItemMetadataRecord.Columns.fileId == ocId
+                        && ItemMetadataRecord.Columns.deleted == false
+                        && ItemMetadataRecord.Columns.isLockFileOfLocalOrigin == true
+                )
+                .fetchRecords(db, logger: logger)
+                .contains { $0.keepsDocumentLocked && $0.lockOwnerType == NKLockType.user.rawValue && $0.lockTime == time }
+        } ?? false
     }
 
     /// Take over the lock state the server lists for a document whose lock of this Mac is gone.

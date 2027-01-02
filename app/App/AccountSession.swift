@@ -9,7 +9,7 @@ import OSLog
 
 protocol AccountServer: Sendable {
     func currentUser() async throws(ServerError) -> ServerUser
-    func rootETag(userID: String) async throws(ServerError) -> String
+    func rootFolder(userID: String) async throws(ServerError) -> RootFolder
     func revokePassword() async throws(ServerError)
     func isWipeOrdered() async throws(ServerError) -> Bool
     func reportWipe() async throws(ServerError)
@@ -72,8 +72,16 @@ struct AccountServices {
     private(set) var databaseLosses: DatabaseProblem.Losses?
     /// The latest first, as the engine last told it.
     private(set) var recentTransfers: [RecentTransfer] = []
+    /// As the server said it last; nil before it did.
+    private(set) var storage: Storage?
+    /// As the engine said it last; nil while it did not say.
+    private(set) var keepsEverything: Bool?
+    /// What was asked for and is not done yet.
+    private(set) var requestedKeepsEverything: Bool?
+    private(set) var keepEverythingFailure: String?
+    @ObservationIgnored private var lastKeepRequest = 0
     /// A renewed connection would drop the answer the engine still works on.
-    private var isAnsweringDatabase = false
+    private(set) var isAnsweringDatabase = false
     private var endedDatabaseAnswers = 0
     /// Uploads and downloads together; nil when there are none.
     private(set) var transfers: TransferProgress?
@@ -425,6 +433,7 @@ struct AccountServices {
     private func connectionLost() {
         isConnected = false
         engineStatus.connectionLost()
+        keepsEverything = nil
         forgetUncountedItems()
     }
 
@@ -671,7 +680,9 @@ struct AccountServices {
         }
         guard run == monitoringRun else { throw .cancelled }
         guard let password else { throw .unauthorized }
-        return try await services.server(account.server, account.loginName, password).rootETag(userID: account.userID)
+        let root = try await services.server(account.server, account.loginName, password).rootFolder(userID: account.userID)
+        if run == monitoringRun, let storage = root.storage { self.storage = storage }
+        return root.etag
     }
 
     private func signalChanges(in run: Int) async -> Bool {
@@ -745,6 +756,26 @@ struct AccountServices {
         if isConnected { Task { await readFailures() } }
     }
 
+    /// "Keep everything downloaded". A later call overtakes an earlier one which is still listing.
+    func setKeepsEverything(_ keeps: Bool) async {
+        guard let engine else { return }
+        lastKeepRequest += 1
+        let request = lastKeepRequest
+        requestedKeepsEverything = keeps
+        keepEverythingFailure = nil
+        var failure: String?
+        do {
+            try await engine.setKeepsEverythingDownloaded(keeps)
+        } catch {
+            failure = error.localizedDescription
+        }
+        let state = await engine.keepsEverythingDownloaded()
+        guard request == lastKeepRequest else { return }
+        requestedKeepsEverything = nil
+        keepsEverything = state
+        keepEverythingFailure = failure
+    }
+
     /// Without an answer the former list stays.
     func readRecentTransfers() async {
         guard isConnected, let engine, let list = await engine.recentTransfers(), list != recentTransfers else { return }
@@ -765,6 +796,10 @@ struct AccountServices {
             await readDatabaseLosses(engine)
         }
         await checkUnsentItems()
+        // Finder can have changed it, and then an earlier refusal says nothing any more.
+        let keeps = await engine.keepsEverythingDownloaded()
+        if keeps != keepsEverything { keepEverythingFailure = nil }
+        keepsEverything = keeps
         // Last, because an engine that does not know the request does not answer it.
         await readRecentTransfers()
     }

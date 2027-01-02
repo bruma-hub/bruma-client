@@ -3,6 +3,7 @@
 
 @preconcurrency import FileProvider
 import Foundation
+import NextcloudKit
 
 ///
 /// Used as a semantic mapping for ``ItemMetadata/status``.
@@ -287,6 +288,11 @@ public extension ItemMetadata {
             == sharePermissionsCollaborationServices
             && comparingMetadata.favorite == favorite
             && comparingMetadata.size == size
+    }
+
+    /// Whether a person's own lock, not one a program holds, is on the file and has not ended.
+    func isUserLocked(by user: String) -> Bool {
+        lock && lockOwnerType == NKLockType.user.rawValue && lockOwner == user && lockTimeOut.map { $0 > Date() } ?? true
     }
 
     /// Returns false if the user is lokced out of the file. I.e. The file is locked but by someone else

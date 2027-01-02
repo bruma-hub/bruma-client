@@ -1719,7 +1719,7 @@ final class EnumeratorTests: NextcloudFileProviderKitTestCase {
         remoteItemC.parent = remoteFolder
 
         remoteItemA.locked = true
-        remoteItemA.lockOwner = Self.account.username
+        remoteItemA.lockOwner = Self.account.id
         remoteItemA.lockTimeOut = Date.now.advanced(by: 1_000_000_000_000)
 
         remoteItemB.locked = true

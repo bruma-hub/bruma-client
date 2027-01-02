@@ -97,6 +97,8 @@ final class FakeFolders: FolderService {
         var refusesToAdd = false
         var refusesToRemove = false
         var preserved: URL?
+        var removalFailure: FolderRemovalError?
+        var whileDeletingSupportFiles: (@Sendable () -> Void)?
         var lostItems: [String] = []
         var notes: Set<PreservedFiles.Note> = []
         /// Removals an earlier run of the app did not finish.
@@ -178,6 +180,10 @@ final class FakeFolders: FolderService {
 
     func removeFolder(id: UUID) async throws -> RemovedFolder {
         journal.note("remove folder")
+        return try await remove(id: id)
+    }
+
+    private func remove(id: UUID) async throws -> RemovedFolder {
         let removed = try state.withLock {
             if $0.refusesToRemove { throw Refused() }
             guard $0.enabled.removeValue(forKey: id) != nil else { return RemovedFolder(id: id, folderID: id, name: "") }
@@ -187,6 +193,12 @@ final class FakeFolders: FolderService {
         }
         await state.withLock { $0.afterRemoving }?()
         return removed
+    }
+
+    func removeFolderToRebuild(id: UUID) async throws -> RemovedFolder {
+        journal.note("remove folder to rebuild")
+        if let failure = state.withLock({ $0.removalFailure }) { throw failure }
+        return try await remove(id: id)
     }
 
     func eraseFolder(id: UUID) async throws {
@@ -202,7 +214,10 @@ final class FakeFolders: FolderService {
     }
 
     func forgetRemoval(_ id: UUID) throws { state.withLock { $0.forgotten.append(id) } }
-    func deleteSupportFiles(id _: UUID) throws { journal.note("delete support files") }
+    func deleteSupportFiles(id _: UUID) throws {
+        state.withLock { $0.whileDeletingSupportFiles }?()
+        journal.note("delete support files")
+    }
     var logsKept: [Set<UUID>] { state.withLock { $0.logsKept } }
     func deleteLogs(keeping ids: Set<UUID>) throws { state.withLock { $0.logsKept.append(ids) } }
     func location(of _: AccountFolder) async throws -> URL { URL(filePath: "/folder") }
@@ -312,6 +327,7 @@ final class FakeServers: Sendable {
         var failure: ServerError?
         var requests = 0
         var etag = "a"
+        var storage: Storage?
         /// The answer to checks for changes; `failure` applies to them too.
         var checkFailure: ServerError?
         /// The answer to requests for the user alone.
@@ -361,15 +377,15 @@ final class FakeServers: Sendable {
             return user
         }
 
-        func rootETag(userID _: String) async throws(ServerError) -> String {
+        func rootFolder(userID _: String) async throws(ServerError) -> RootFolder {
             if Task.isCancelled { throw .cancelled }
-            let (etag, failure) = servers.state.withLock {
+            let (root, failure) = servers.state.withLock {
                 $0.checks += 1
-                return ($0.etag, $0.checkFailure ?? $0.failure)
+                return (RootFolder(etag: $0.etag, storage: $0.storage), $0.checkFailure ?? $0.failure)
             }
             await servers.state.withLock { $0.whileChecking }?()
             if let failure { throw failure }
-            return etag
+            return root
         }
 
         func isWipeOrdered() async throws(ServerError) -> Bool {
@@ -533,6 +549,20 @@ final class SavedDeletionWarning: Sendable {
     var recent: [RecentTransfer]? = []
 
     func recentTransfers() async -> [RecentTransfer]? { isLinked ? recent : nil }
+
+    var keepsEverything = false
+    var keepFailure: (any Error)?
+    var whileKeeping: (@Sendable () async -> Void)?
+
+    func keepsEverythingDownloaded() async -> Bool? { isLinked ? keepsEverything : nil }
+
+    func setKeepsEverythingDownloaded(_ keeps: Bool) async throws {
+        guard isLinked else { throw EngineError.notConnected }
+        journal.note("keep everything \(keeps)")
+        await whileKeeping?()
+        if let keepFailure { throw keepFailure }
+        keepsEverything = keeps
+    }
 
     private(set) var pagesShown = 0
 

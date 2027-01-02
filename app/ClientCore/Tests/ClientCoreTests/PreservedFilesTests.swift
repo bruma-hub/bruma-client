@@ -73,6 +73,19 @@ struct PreservedFilesTests {
         #expect(try Data(contentsOf: fileURL) == contents)
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [fileURL.lastPathComponent])
     }
+
+    @Test func onlyWhatIsNotThereIsMissing() throws {
+        let parent = directory.appending(path: "closed")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path(percentEncoded: false))
+            try? FileManager.default.removeItem(at: directory)
+        }
+        #expect(!PreservedFiles.isMissing(parent))
+        #expect(PreservedFiles.isMissing(parent.appending(path: "kept ñ")))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: parent.path(percentEncoded: false))
+        #expect(!PreservedFiles.isMissing(parent.appending(path: "kept ñ")))
+    }
 }
 
 struct InstanceLockTests {

@@ -24,10 +24,11 @@ struct KeptFolderListing {
     /// - Parameters:
     ///   - didBegin: Called once the folder is recorded as kept, before anything is listed.
     ///   - report: Called with the folders listed and the folders found so far.
+    ///   - keepingChoices: What was left out below the folder stays left out.
     /// - Throws: If the folder itself cannot be listed. It is then kept only if it was before. `CancellationError` if the task is canceled, which leaves the records for the caller to end.
-    func keep(_ folder: SendableItemMetadata, didBegin: () async -> Void = {}, report: (_ listed: Int, _ found: Int) -> Void = { _, _ in }) async throws {
+    func keep(_ folder: SendableItemMetadata, keepingChoices: Bool = false, didBegin: () async -> Void = {}, report: (_ listed: Int, _ found: Int) -> Void = { _, _ in }) async throws {
         let wasKept = dbManager.itemMetadata(ocId: folder.ocId)?.keepDownloaded == true
-        try dbManager.beginKeeping(folder)
+        try dbManager.beginKeeping(folder, keepingChoices: keepingChoices)
         await didBegin()
         let outcome = await list([folder.ocId], at: Date(), waits: true, report: report)
         try Task.checkCancellation()

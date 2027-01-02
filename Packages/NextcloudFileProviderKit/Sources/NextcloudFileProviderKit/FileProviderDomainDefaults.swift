@@ -31,6 +31,8 @@ public struct FileProviderDomainDefaults {
         case ownerMarker
         case hasWithdrawnTrash
         case hasServerTrash
+        case serverCanLock
+        case serverCanShare
         case databasePath
         case damagedDatabasePath
         case unseenDatabaseLosses
@@ -277,6 +279,18 @@ public struct FileProviderDomainDefaults {
     var hasServerTrash: Bool? {
         get { internalConfig[ConfigKey.hasServerTrash.rawValue] as? Bool }
         nonmutating set { update { $0[ConfigKey.hasServerTrash.rawValue] = newValue } }
+    }
+
+    /// Whether the server could lock files when it said so last.
+    var serverCanLock: Bool {
+        get { internalConfig[ConfigKey.serverCanLock.rawValue] as? Bool ?? false }
+        nonmutating set { update { $0[ConfigKey.serverCanLock.rawValue] = newValue } }
+    }
+
+    /// Whether the server offers sharing. Before it says so, it is taken to.
+    var serverCanShare: Bool {
+        get { internalConfig[ConfigKey.serverCanShare.rawValue] as? Bool ?? true }
+        nonmutating set { update { $0[ConfigKey.serverCanShare.rawValue] = newValue } }
     }
 
     ///

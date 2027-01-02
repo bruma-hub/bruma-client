@@ -38,4 +38,21 @@ public let fpUiExtensionServiceName = NSFileProviderServiceName("com.nextcloud.d
     /// - Returns: `true` when the request was handed to the main app, otherwise `false` so the caller can use the legacy sharing interface.
     ///
     func presentUnifiedSharingDialog(identifier: NSFileProviderItemIdentifier, localPath: NSString) async -> Bool
+
+    /// What the Share sheet shows about the item, as a `ShareSheetInfo` of `NextcloudShareWire`.
+    func sheetInfo(identifier: NSFileProviderItemIdentifier) async throws -> Data
+
+    /// The shares of the item, as `[ShareSummary]`.
+    func shares(identifier: NSFileProviderItemIdentifier) async throws -> Data
+
+    /// The people and groups the item can be shared with, as `[Sharee]`.
+    func searchSharees(identifier: NSFileProviderItemIdentifier, text: String) async throws -> Data
+
+    /// Share the item as a `ShareDraft` says. Returns the new `ShareSummary`.
+    func create(identifier: NSFileProviderItemIdentifier, draft: Data) async throws -> Data
+
+    /// Change one of the account's shares of the item as a `ShareChange` says.
+    func update(identifier: NSFileProviderItemIdentifier, change: Data) async throws
+
+    func delete(identifier: NSFileProviderItemIdentifier, shareID: String) async throws
 }

@@ -1152,6 +1152,13 @@ struct AppModelTests {
         #expect(AppModel.address(ofFile: "../x", on: account) == nil)
     }
 
+    @Test func opensAllFilesForTheMainFolderOfAServerBelowAPath() throws {
+        let account = Account(server: URL(string: "https://example.com/cloud")!, loginName: "ana", userID: "ana", displayName: "Ana")
+        #expect(AppModel.address(toOpen: "", on: account)?.absoluteString == "https://example.com/cloud/index.php/apps/files")
+        #expect(AppModel.address(toOpen: "42", on: account)?.absoluteString == "https://example.com/cloud/index.php/f/42")
+        #expect(AppModel.address(toOpen: "../x", on: account) == nil)
+    }
+
     @Test func everyErrorHasAMessage() {
         let errors: [AccountError] = [
             .alreadyAdded, .differentUser(expected: "ana"), .accountsNotLoaded, .removalNotSaved(preservedFiles: nil),

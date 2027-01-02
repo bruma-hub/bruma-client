@@ -21,13 +21,13 @@ struct LiveServerTests {
         let user = try await api.currentUser()
         #expect(user.id == "admin")
 
-        let before = try await api.rootETag(userID: user.id)
+        let before = try await api.rootFolder(userID: user.id).etag
         var file = URLRequest(url: server.appending(path: "remote.php/dav/files/\(user.id)/etag-test-\(UUID().uuidString).txt"))
         file.setValue("Basic " + Data("\(login):\(password)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
         file.httpMethod = "PUT"
         file.httpBody = Data("test".utf8)
         #expect(try await http.send(file).1.statusCode == 201)
-        let after = try await api.rootETag(userID: user.id)
+        let after = try await api.rootFolder(userID: user.id).etag
         file.httpMethod = "DELETE"
         file.httpBody = nil
         #expect(try await http.send(file).1.statusCode == 204)

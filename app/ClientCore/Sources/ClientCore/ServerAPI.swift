@@ -12,6 +12,18 @@ public struct ServerUser: Sendable, Equatable {
     }
 }
 
+/// What a check of the account's top-level folder says.
+public struct RootFolder: Sendable, Equatable {
+    public let etag: String
+    /// Nil if the server did not say.
+    public let storage: Storage?
+
+    public init(etag: String, storage: Storage? = nil) {
+        self.etag = etag
+        self.storage = storage
+    }
+}
+
 public struct ServerAPI: Sendable {
     private let server: URL
     private let authorization: String
@@ -35,18 +47,22 @@ public struct ServerAPI: Sendable {
         return ServerUser(id: user.id, displayName: user.displayName)
     }
 
-    public func rootETag(userID: String) async throws(ServerError) -> String {
+    public func rootFolder(userID: String) async throws(ServerError) -> RootFolder {
         var propfind = request("PROPFIND", filesURL(userID: userID))
         propfind.setValue("0", forHTTPHeaderField: "Depth")
         propfind.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        propfind.httpBody = Data(#"<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#.utf8)
+        propfind.httpBody = Data(#"<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:quota-used-bytes/><d:quota-available-bytes/></d:prop></d:propfind>"#.utf8)
         let (body, status) = try await http.successfulResponse(to: propfind)
 
         let document = try? XMLDocument(data: body, options: .nodeLoadExternalEntitiesNever)
-        let property = try? document?.nodes(forXPath: "//*[local-name()='getetag']").first
-        let etag = property?.stringValue?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? ""
+        func value(of name: String) -> String? {
+            (try? document?.nodes(forXPath: "//*[local-name()='\(name)']").first)?.stringValue
+        }
+        let etag = value(of: "getetag")?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? ""
         guard !etag.isEmpty else { throw .unexpectedResponse(status) }
-        return etag
+        return RootFolder(
+            etag: etag, storage: Storage(used: value(of: "quota-used-bytes"), available: value(of: "quota-available-bytes"))
+        )
     }
 
     public func revokePassword() async throws(ServerError) {

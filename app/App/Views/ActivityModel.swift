@@ -50,7 +50,8 @@ import Observation
         }
         return ActivityRow.rows(
             of: accounts, preserved: model.preservedFiles,
-            appProblems: [model.startupProblem, model.preservedFilesProblem].compactMap(\.self)
+            appProblems: [model.startupProblem, model.preservedFilesProblem].compactMap(\.self),
+            isMissing: PreservedFiles.isMissing
         )
     }
 

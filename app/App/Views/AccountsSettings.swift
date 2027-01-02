@@ -12,6 +12,13 @@ struct AccountsContent {
         let state: SyncState
         var detail: String?
         var needsAttention = false
+        /// Nil before the server said it.
+        var storage: Storage?
+        var canRebuild = false
+        /// What the checkbox shows; nil while it is not known.
+        var keepsEverything: Bool?
+        var isKeepingEverything = false
+        var keepFailure: String?
         /// Nil if nothing is kept downloaded, or not known.
         var kept: String?
     }
@@ -22,10 +29,11 @@ struct AccountsContent {
     var isLoaded = true
     var removing: UUID?
     var asking: UUID?
+    var rebuilding: UUID?
 }
 
 extension AccountsContent {
-    @MainActor init(_ model: AppModel, removing: UUID?, asking: UUID? = nil) {
+    @MainActor init(_ model: AppModel, removing: UUID?, asking: UUID? = nil, rebuilding: UUID? = nil) {
         accounts = model.sessions.map { session in
             let state = session.state
             var context = StatusText.Context(
@@ -38,13 +46,17 @@ extension AccountsContent {
                 id: session.id, name: model.listName(of: session), server: session.account.serverLabel, state: state,
                 // The server is already named above the status.
                 detail: state == .signInRequired ? nil : StatusText.detail(state, progress: session.transfers, context: context),
-                needsAttention: session.needsAttention, kept: session.status.claimedKept.map(StatusText.kept)
+                needsAttention: session.needsAttention, storage: session.storage, canRebuild: session.folderState == .on && !session.isAnsweringDatabase,
+                keepsEverything: session.folderState == .on ? session.requestedKeepsEverything ?? session.keepsEverything : nil,
+                isKeepingEverything: session.requestedKeepsEverything != nil, keepFailure: session.keepEverythingFailure,
+                kept: session.status.claimedKept.map(StatusText.kept)
             )
         }
         problem = model.startupProblem
         isLoaded = model.isLoaded
         self.removing = removing
         self.asking = asking
+        self.rebuilding = rebuilding
     }
 }
 
@@ -52,6 +64,8 @@ struct AccountsActions {
     var add: () -> Void = {}
     var remove: (UUID) -> Void = { _ in }
     var showInFinder: (UUID) -> Void = { _ in }
+    var rebuild: (UUID) -> Void = { _ in }
+    var keepEverything: (UUID, Bool) -> Void = { _, _ in }
     var openInBrowser: (UUID) -> Void = { _ in }
     var perform: (AccountButton, UUID) -> Void = { _, _ in }
 }
@@ -85,6 +99,14 @@ struct AccountsSettings: View {
         .frame(width: 620, height: 400)
     }
 
+    private var isChangingAnAccount: Bool {
+        content.removing != nil || content.asking != nil || content.rebuilding != nil
+    }
+
+    private func isChanging(_ account: AccountsContent.Account) -> Bool {
+        [content.removing, content.asking, content.rebuilding].contains(account.id)
+    }
+
     /// The first account if the one asked for is not there.
     private var selected: AccountsContent.Account? {
         content.accounts.first { $0.id == selection } ?? content.accounts.first
@@ -116,7 +138,7 @@ struct AccountsSettings: View {
                 }
                 .help("Remove Account")
                 .accessibilityLabel("Remove Account")
-                .disabled(content.removing != nil || content.asking != nil)
+                .disabled(isChangingAnAccount)
             }
             .buttonStyle(.borderless)
             .padding(6)
@@ -134,11 +156,11 @@ struct AccountsSettings: View {
                 .accessibilityElement(children: .combine)
             }
             Section {
-                if content.removing == account.id || content.asking == account.id {
+                if isChanging(account) {
                     LabeledContent("Status") {
                         HStack {
                             ProgressView().controlSize(.small).accessibilityHidden(true)
-                            Text(content.asking == account.id ? "Asking your server…" : "Removing…")
+                            Text(content.asking == account.id ? "Asking your server…" : content.rebuilding == account.id ? "Rebuilding…" : "Removing…")
                         }
                     }
                 } else {
@@ -151,7 +173,13 @@ struct AccountsSettings: View {
                         .disabled(account.state == .folderMissing)
                     Button("Open in Browser") { actions.openInBrowser(account.id) }
                 }
-                .disabled(content.removing == account.id || content.asking == account.id)
+                .disabled(isChanging(account))
+            }
+            Section {
+                LabeledContent("If files look missing or stuck") {
+                    Button("Rebuild Finder Folder…") { actions.rebuild(account.id) }
+                        .disabled(!account.canRebuild || isChangingAnAccount)
+                }
             }
         }
         .formStyle(.grouped)
@@ -166,6 +194,33 @@ struct AccountsSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+        if let storage = account.storage {
+            LabeledContent("Storage") {
+                VStack(alignment: .trailing) {
+                    if let fraction = storage.fraction {
+                        Gauge(value: min(fraction, 1)) { Text("Storage") }
+                            .gaugeStyle(.accessoryLinearCapacity)
+                            .labelsHidden()
+                            .accessibilityValue(storage.text)
+                    }
+                    Text(storage.text).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }
+        LabeledContent {
+            HStack {
+                if account.isKeepingEverything { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                Toggle("Keep everything downloaded", isOn: Binding(
+                    get: { account.keepsEverything == true }, set: { actions.keepEverything(account.id, $0) }
+                ))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .disabled(account.keepsEverything == nil || isChangingAnAccount)
+            }
+        } label: {
+            Text("Keep everything downloaded")
+            if let failure = account.keepFailure { Text(failure) }
         }
         if let kept = account.kept {
             LabeledContent("Kept Downloaded", value: kept)

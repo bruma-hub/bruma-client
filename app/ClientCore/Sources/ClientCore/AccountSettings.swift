@@ -50,11 +50,12 @@ public enum AccountButton: Sendable {
 /// What is asked or said when an account is removed.
 public struct RemovalPrompt: Equatable, Sendable {
     public enum Button: Sendable {
-        case remove, cancel, openSystemSettings, openFinder, showInFinder, done, ok
+        case remove, rebuild, cancel, openSystemSettings, openFinder, showInFinder, done, ok
 
         public var title: String {
             switch self {
                 case .remove: "Remove Account"
+                case .rebuild: "Rebuild"
                 case .cancel: "Cancel"
                 case .openSystemSettings: "Open System Settings…"
                 case .openFinder: "Open Finder"
@@ -93,6 +94,37 @@ public struct RemovalPrompt: Equatable, Sendable {
             message: message + silence,
             buttons: isFolderEnabled ? [.remove, .cancel] : [.openSystemSettings, .openFinder, .remove, .cancel]
         )
+    }
+
+    /// Before the account's folder in Finder is replaced by a new one.
+    public static func rebuild(name: String, server: String) -> RemovalPrompt {
+        RemovalPrompt(
+            title: "Rebuild the Finder folder of “\(name) — \(server)”?",
+            message: "Your files stay on the server. Files and edits that were not uploaded are saved to a folder on this Mac. Deletions, renames and moves that did not reach the server are not carried out there. Downloaded copies of other files are removed from this Mac. What you keep downloaded has to be chosen again.",
+            buttons: [.rebuild, .cancel]
+        )
+    }
+
+    /// - Parameters:
+    ///   - location: Where what could be put in its place is, if anything.
+    ///   - separateItems: Where the rest is that could be kept, which `problem` names.
+    public static func rebuiltIncompletely(_ problem: String, preserved location: URL?, separateItems: URL?) -> RemovalPrompt {
+        var message = "The Finder folder was rebuilt, but not everything could be kept in its place. \(problem)"
+        if let location {
+            message += " What could be is in “\(location.path(percentEncoded: false))”. \(PreservedFiles.hiddenFilesNote)"
+        }
+        let buttons: [Button] = (location ?? separateItems) == nil ? [.ok] : [.showInFinder, .done]
+        return RemovalPrompt(title: "Rebuild Finder Folder", message: message, buttons: buttons)
+    }
+
+    /// - Parameter location: Where files were kept, if the rebuild got that far.
+    public static func rebuildFailed(_ error: String, preserved location: URL?) -> RemovalPrompt {
+        var message = error
+        if let location {
+            if !error.contains(location.path(percentEncoded: false)) { message += " " + place(location, holdsNoFiles: false) }
+            message += " " + PreservedFiles.hiddenFilesNote
+        }
+        return RemovalPrompt(title: "Rebuild Finder Folder", message: message, buttons: location == nil ? [.ok] : [.showInFinder, .done])
     }
 
     /// Before an account is removed whose wipe the server has already ordered.

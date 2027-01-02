@@ -175,6 +175,18 @@ struct RateLimitedRemote: RemoteInterface {
         }
     }
 
+    func sendOCS(_ request: OCSRequest, account: Account) async -> OCSResponse {
+        guard !isWaiting(account) else { return OCSResponse(status: 429) }
+
+        let response = await server.sendOCS(request, account: account)
+
+        if response.status == 429 {
+            limit.note(account.serverUrl, retryAfter: response.retryAfter)
+        }
+
+        return response
+    }
+
     func listingTrashAsync(
         filename: String?, showHiddenFiles: Bool, account: String, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
     ) async -> (account: String, items: [NKTrash]?, responseData: AFDataResponse<Data>?, error: NKError) {

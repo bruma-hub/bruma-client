@@ -39,9 +39,12 @@ import OSLog
     /// The account being removed, after the user said so.
     private(set) var removing: Account.ID?
     /// The account whose server is being asked before the removal.
-    private(set) var asking: Account.ID?
-    @ObservationIgnored private var isAtWork = false
-    @ObservationIgnored private let model: AppModel
+    var asking: Account.ID?
+    /// The account whose folder is being rebuilt.
+    var rebuilding: Account.ID?
+    // Shared with the rebuild, so that only one of them works at a time.
+    @ObservationIgnored var isAtWork = false
+    @ObservationIgnored let model: AppModel
 
     init(model: AppModel) {
         self.model = model
@@ -128,7 +131,7 @@ import OSLog
     }
 
     // Not a modal alert, which would hold up every other account, and can be hidden behind other apps.
-    private func tell(_ prompt: RemovalPrompt, account: String, location: URL?, records: [PreservedFiles.ID] = []) {
+    func tell(_ prompt: RemovalPrompt, account: String, location: URL?, records: [PreservedFiles.ID] = []) {
         removalResults.append(Result(prompt: prompt, location: location, account: account, records: records))
     }
 

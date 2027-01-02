@@ -634,6 +634,46 @@ extension DatabaseTestSuites {
             #expect(item.contentPolicy == .downloadLazily)
         }
 
+        @Test func keepingEverythingLeavesOutWhatWasLeftOut() async throws {
+            try await keepAndLeaveOutSub()
+            manager.addRootRowIfMissing()
+            let root = try #require(manager.itemMetadata(ocId: NSFileProviderItemIdentifier.rootContainer.rawValue))
+
+            try await listing().keep(root, keepingChoices: true)
+
+            #expect(manager.keepsEverythingDownloaded)
+            #expect(isLeftOut("sub") && !isKept("sub") && !isKept("b"))
+            #expect(try status().missingFiles == ["a"])
+        }
+
+        @Test func everythingIsRefusedOnlyIfItIsKnownNotToFit() {
+            #expect(KeptRoom.refusal(needed: 2, free: KeptRoom.margin + 1) != nil)
+            #expect(KeptRoom.refusal(needed: 2, free: KeptRoom.margin + 2) == nil)
+            #expect(KeptRoom.refusal(needed: 2, free: nil) == nil)
+            #expect(KeptRoom.refusal(needed: 0, free: 0) == nil)
+        }
+
+        @Test func roomIsAskedForWhatIsNeitherHereNorLeftOut() async throws {
+            try await keepAndLeaveOutSub()
+            for (ocId, size) in [("sub", 30), ("b", 5), ("a", 20)] {
+                var row = try stored(ocId)
+                row.size = Int64(size)
+                row.downloaded = ocId != "sub"
+                manager.addItemMetadata(row)
+            }
+
+            #expect(try manager.bytesToKeepEverything(total: 100) == 50)
+        }
+
+        @Test func thereIsNoRoomBeforeAnythingIsMarked() async throws {
+            server.rootItem?.data = Data(count: 10)
+
+            let refusal = try await manager.refusalToKeepEverything(account: Self.account, remoteInterface: server, free: 0)
+
+            #expect(refusal != nil)
+            #expect(!manager.keepsEverythingDownloaded && !isKept("a"))
+        }
+
         @Test func anItemUnderAKeptAccountFolderCanBeLeftOut() throws {
             var root = Self.folder(NSFileProviderItemIdentifier.rootContainer.rawValue, NextcloudKit.shared.nkCommonInstance.rootFileName, in: Self.account.davFilesUrl)
             root.keepDownloaded = true

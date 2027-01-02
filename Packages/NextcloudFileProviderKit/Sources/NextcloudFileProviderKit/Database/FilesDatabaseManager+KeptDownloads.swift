@@ -214,9 +214,11 @@ extension FilesDatabaseManager {
         noteChoice(for: item.ocId, isKeep: true)
     }
 
-    private func chooseToKeep(_ item: SendableItemMetadata, in db: Database) throws {
+    private func chooseToKeep(_ item: SendableItemMetadata, keepingChoices: Bool = false, in db: Database) throws {
         guard let record = try rows.itemMetadata(ocId: item.ocId, in: db) else { throw ErrorPolicy.error(for: .database) }
-        try itemsAtAndBelow(record).filter(Self.choice != 0).updateAll(db, Self.choice.set(to: KeepChoice.asTheFolder.rawValue))
+        if !keepingChoices {
+            try itemsAtAndBelow(record).filter(Self.choice != 0).updateAll(db, Self.choice.set(to: KeepChoice.asTheFolder.rawValue))
+        }
         if try isBelowLeftOut(record, in: db) {
             try ItemMetadataRecord.filter(key: record.ocId).updateAll(db, Self.choice.set(to: KeepChoice.keptWithin.rawValue))
         }
@@ -265,9 +267,11 @@ extension FilesDatabaseManager {
     }
 
     /// Record that a folder is kept downloaded and not listed yet, in one transaction.
-    func beginKeeping(_ folder: SendableItemMetadata) throws {
+    ///
+    /// - Parameter keepingChoices: What was left out below the folder stays left out.
+    func beginKeeping(_ folder: SendableItemMetadata, keepingChoices: Bool = false) throws {
         try database.write(durability: .full) { db in
-            try chooseToKeep(folder, in: db)
+            try chooseToKeep(folder, keepingChoices: keepingChoices, in: db)
             // A new pin starts over, without what an earlier one reported.
             try endListing(of: folder.ocId, in: db)
             try db.execute(sql: "INSERT INTO \(Self.unlistedKeptFolderTable) (ocId) VALUES (?)", arguments: [folder.ocId])

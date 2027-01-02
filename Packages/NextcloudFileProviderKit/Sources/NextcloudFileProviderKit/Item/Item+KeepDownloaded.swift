@@ -28,9 +28,10 @@ public extension Item {
     /// - Parameters:
     ///   - progress: Counts the folders listed and the items macOS is told about. Its total grows as folders are found.
     ///   - didBegin: Called once a folder is recorded as kept, before it is listed.
+    ///   - keepingChoices: For a folder, what was left out below it stays left out.
     /// - Throws: `CancellationError` if the task is canceled while enabling. What was kept and left out is then as before.
     ///
-    func set(keepDownloaded: Bool, domain: NSFileProviderDomain, progress: Progress? = nil, didBegin: @Sendable () -> Void = {}) async throws {
+    func set(keepDownloaded: Bool, domain: NSFileProviderDomain, progress: Progress? = nil, didBegin: @Sendable () -> Void = {}, keepingChoices: Bool = false) async throws {
         guard let manager = NSFileProviderManager(for: domain) else {
             if #available(macOS 14.1, *) {
                 throw NSFileProviderError(.providerDomainNotFound)
@@ -59,7 +60,7 @@ public extension Item {
             var descendants = [SendableItemMetadata]()
             if metadata.directory {
                 // Listing a directory first finds the items never enumerated here.
-                try await KeptFolderListing(account: account, remoteInterface: remoteInterface, dbManager: dbManager, domain: domain, log: logger.log).keep(metadata, didBegin: {
+                try await KeptFolderListing(account: account, remoteInterface: remoteInterface, dbManager: dbManager, domain: domain, log: logger.log).keep(metadata, keepingChoices: keepingChoices, didBegin: {
                     // The badge and "Allow Automatic Removal", which stops this, show at once.
                     try? await manager.requestModification(of: [.lastUsedDate], forItemWithIdentifier: itemIdentifier)
                     didBegin()
@@ -91,12 +92,16 @@ public extension Item {
                 try dbManager.cancelKeep(keep)
             }
             guard isCanceled else { throw error }
-            // The rows changed again, which the working set delivers. The item itself is asked for at once, also when a folder above keeps it.
-            let isStillKept = dbManager.itemMetadata(ocId: metadata.ocId)?.keepDownloaded == true
-            try? await signalKeepDownloaded(keepDownloaded: isStillKept, identifier: itemIdentifier, isDirectory: metadata.directory, isDownloaded: isDownloaded, manager: manager)
-            try? await manager.signalEnumerator(for: .workingSet)
+            await signalRestored(manager: manager)
             throw CancellationError()
         }
+    }
+
+    /// After a choice was taken back. The rows changed again, which the working set delivers. The item itself is asked for at once, also when a folder above keeps it.
+    private func signalRestored(manager: NSFileProviderManager) async {
+        let isStillKept = dbManager.itemMetadata(ocId: metadata.ocId)?.keepDownloaded == true
+        try? await signalKeepDownloaded(keepDownloaded: isStillKept, identifier: itemIdentifier, isDirectory: metadata.directory, isDownloaded: isDownloaded, manager: manager)
+        try? await manager.signalEnumerator(for: .workingSet)
     }
 
     private func signalDescendant(_ child: SendableItemMetadata, keepDownloaded: Bool, manager: NSFileProviderManager) async {

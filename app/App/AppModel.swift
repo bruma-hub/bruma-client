@@ -22,6 +22,15 @@ enum AccountError: LocalizedError, Equatable {
     case wipeOrdered
     /// The server ordered a wipe that could not be saved, so nothing was removed.
     case wipeNotSaved
+    /// Its password is gone, and an account without one and without a folder is dropped at the next launch.
+    case noPasswordToRebuild
+    /// The new folder would stay empty.
+    case rebuildWithoutServer(isRefused: Bool)
+    /// The old folder is gone.
+    case folderNotAdded(preservedFiles: URL?)
+    /// The message of a `FolderRemovalError`, about the rebuild.
+    case folderNotRebuilt(String)
+    case rebuiltButNotRecorded(URL)
 
     private static func subject(_ holdsNoFiles: Bool) -> String {
         holdsNoFiles ? "Links and empty folders" : "Files and edits"
@@ -56,6 +65,19 @@ enum AccountError: LocalizedError, Equatable {
                 "The account was removed. \(problem)"
             case let .passwordNotRevoked(server):
                 "The account was removed, but its app password still works. " + Self.revocationAdvice(server: server)
+            case .noPasswordToRebuild:
+                "The Finder folder was not rebuilt, because this account has no saved password. Sign in again first."
+            case let .rebuildWithoutServer(isRefused):
+                isRefused
+                    ? "The Finder folder was not rebuilt, because the server refused this account’s sign-in. Sign in again first."
+                    : "The Finder folder was not rebuilt, because the server did not answer, and the new folder would stay empty. Try again when the server can be reached."
+            case let .folderNotAdded(preservedFiles):
+                "The old Finder folder was removed, but macOS did not add the new one. Bruma adds it the next time it opens."
+                    + (preservedFiles.map { " Files and edits that were not uploaded are in “\($0.path(percentEncoded: false))”." } ?? "")
+            case let .folderNotRebuilt(reason):
+                reason
+            case let .rebuiltButNotRecorded(location):
+                "The Finder folder was rebuilt. Files and edits that were not uploaded are in “\(location.path(percentEncoded: false))”, but the app could not save this location."
             case let .removalNotSaved(preservedFiles, holdsNoFiles):
                 "The account was removed, but the list of accounts could not be saved. The account can appear again the next time you open the app."
                     + (preservedFiles.map {
@@ -551,6 +573,79 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         }
         if let failure { throw failure }
         return location
+    }
+
+    // MARK: - Rebuilding a folder
+
+    /// Replaces the account's folder in Finder by a new one; the account and its password stay. Returns the location of
+    /// the files that were not uploaded yet, if there were any.
+    /// Once it has begun, it finishes even if its caller is cancelled.
+    func rebuildFolder(of session: AccountSession, isServerAsked: Bool = false) async throws -> URL? {
+        try Task.checkCancellation()
+        return try await Task {
+            try await changing(session) { try await rebuild(session, isServerAsked: isServerAsked) }
+        }.value
+    }
+
+    private func rebuild(_ session: AccountSession, isServerAsked: Bool) async throws -> URL? {
+        removalRecords[session.id] = nil
+        let account = session.account
+        var isOrdered = false
+        if !isServerAsked { isOrdered = await askAboutWipe(session) == .ordered }
+        if let held = heldOrders[session.id], !isOrdered { isOrdered = (try? await savedPassword(of: session.id)) == held }
+        if isOrdered {
+            guard await beginWipe(of: session, keepingChanges: true) else { throw AccountError.wipeNotSaved }
+            throw AccountError.wipeOrdered
+        }
+        guard let password = try await savedPassword(of: account.id) else { throw AccountError.noPasswordToRebuild }
+        // The answer would be given to a folder that is gone.
+        if session.isAnsweringDatabase { throw CancellationError() }
+        await session.refreshFolder()
+        guard session.folderState == .on else { throw Self.notRebuilt(session.folderState == .off ? .turnedOff : .notLocated) }
+        do throws(ServerError) {
+            _ = try await services.server(account.server, account.loginName, password).currentUser()
+        } catch {
+            throw AccountError.rebuildWithoutServer(isRefused: error == .unauthorized)
+        }
+
+        // Before the removal, because only the old folder's engine can delete its own copy.
+        let isForgotten = await session.deletePassword()
+        let folder: RemovedFolder
+        do {
+            folder = try await services.folders.removeFolderToRebuild(id: session.id)
+        } catch {
+            await session.start()
+            if let error = error as? FolderRemovalError { throw Self.notRebuilt(error) }
+            throw error
+        }
+        // Before the database is deleted, and before anything that can fail.
+        let isRecorded = record(
+            folder, accountName: account.listName(among: sessions.map(\.account)), server: account.serverLabel
+        )
+        removalRecords[account.id] = preservedFiles.last { $0.removalID == folder.id }
+        session.releaseFormerPasswords()
+        session.stop()
+        deleteSupportFiles(of: account.id)
+
+        let replacement = makeSession(account)
+        if let index = sessions.firstIndex(where: { $0 === session }) { sessions[index] = replacement }
+        do {
+            try await services.folders.addFolder(id: account.id, displayName: account.folderName)
+        } catch {
+            logger.error("Could not add the new folder: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            await replacement.start()
+            throw AccountError.folderNotAdded(preservedFiles: folder.preserved)
+        }
+        // A session saved for the domain would miss its database in the new folder, and ask about it.
+        if !isForgotten, let added = try? await services.folders.folders()[account.id] { _ = await makeEngineForget(added) }
+        await replacement.start()
+
+        if let location = folder.preserved, !isRecorded { throw AccountError.rebuiltButNotRecorded(location) }
+        return folder.preserved
+    }
+
+    private static func notRebuilt(_ error: FolderRemovalError) -> AccountError {
+        .folderNotRebuilt(error.message(outcome: "The Finder folder was not rebuilt"))
     }
 
     // MARK: - Remote wipe
@@ -1092,7 +1187,8 @@ enum WipeAnswer { case ordered, notOrdered, silent }
     }
 
     func openInBrowser(fileID: String, domain: String) {
-        if let address = address(ofFile: fileID, domain: domain) { NSWorkspace.shared.open(address) }
+        let account = session(ofDomain: domain)?.account
+        if let address = account.flatMap({ Self.address(toOpen: fileID, on: $0) }) { NSWorkspace.shared.open(address) }
     }
 
     func copyLink(fileID: String, domain: String) {
@@ -1107,6 +1203,11 @@ enum WipeAnswer { case ordered, notOrdered, silent }
 
     private func session(ofDomain domain: String) -> AccountSession? {
         sessions.first { $0.id == UUID(uuidString: domain) }
+    }
+
+    /// What "Open in Browser" opens. The main folder has no ID and stands for all files.
+    static func address(toOpen fileID: String, on account: Account) -> URL? {
+        fileID.isEmpty ? account.server.appending(path: "index.php/apps/files") : address(ofFile: fileID, on: account)
     }
 
     static func address(ofFile fileID: String, on account: Account) -> URL? {

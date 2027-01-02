@@ -132,6 +132,9 @@ public protocol RemoteInterface: Sendable {
 
     func lockUnlockFile(serverUrlFileName: String, type: NKLockType?, shouldLock: Bool, account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (_ task: URLSessionTask) -> Void) async throws -> NKLock?
 
+    /// A request with the credentials of the account, which follows no redirect and leaves nothing on disk.
+    func sendOCS(_ request: OCSRequest, account: Account) async -> OCSResponse
+
     func listingTrashAsync(
         filename: String?,
         showHiddenFiles: Bool,

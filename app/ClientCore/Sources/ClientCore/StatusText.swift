@@ -131,6 +131,9 @@ public enum StatusText {
 
     public static func title(_ state: SyncState) -> String { look(state).title }
 
+    /// Of the window that adds an account and signs one in again.
+    public static func addAccountTitle(isSigningIn: Bool) -> String { isSigningIn ? "Sign In Again" : "Add Account" }
+
     /// The value of the account's "Kept Downloaded" row.
     public static func kept(_ kept: KeptDownloads) -> String {
         switch kept {

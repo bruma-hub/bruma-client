@@ -16,6 +16,7 @@ struct SyncActivityList: View {
     /// Tries what waits for room on the server.
     var retry: () -> Void = {}
     var openInBrowser: (ActivityRow) -> Void = { _ in }
+    @State private var showsAllAttention = false
 
     var body: some View {
         if rows.isEmpty, !hasAccount {
@@ -26,6 +27,10 @@ struct SyncActivityList: View {
                 ForEach(ActivityRow.Section.allCases, id: \.self) { section($0) }
             }
             .formStyle(.grouped)
+            // A list that grows long again starts cut.
+            .onChange(of: ShortList(rows.filter { $0.section == .needsAttention }, showsAll: false).toggle == nil) { _, isShort in
+                if isShort { showsAllAttention = false }
+            }
         }
     }
 
@@ -33,12 +38,19 @@ struct SyncActivityList: View {
         let own = rows.filter { $0.section == section }
         let saysThatNothingIsRecent = own.isEmpty && section == .recent && hasAccount
         if !own.isEmpty || saysThatNothingIsRecent {
+            // Only Needs Attention can grow long enough to hide what runs below it.
+            let short = section == .needsAttention ? ShortList(own, showsAll: showsAllAttention) : nil
             Section {
-                ForEach(own) { row in
+                ForEach(short?.rows ?? own) { row in
                     ActivityRowView(
                         row: row, isBusy: busy.contains(row.id), message: messages[row.id],
                         perform: { perform($0, row) }, openInBrowser: { openInBrowser(row) }
                     )
+                }
+                if let toggle = short?.toggle {
+                    Button(toggle.title) { showsAllAttention.toggle() }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(toggle.accessibilityLabel)
                 }
                 if saysThatNothingIsRecent { Text("No recent changes").foregroundStyle(.secondary) }
             } header: {

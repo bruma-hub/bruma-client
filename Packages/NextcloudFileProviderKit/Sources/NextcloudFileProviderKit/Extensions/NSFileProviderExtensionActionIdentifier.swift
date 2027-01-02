@@ -75,4 +75,17 @@ extension NSFileProviderExtensionActionIdentifier {
     static var openInBrowser: NSFileProviderExtensionActionIdentifier {
         NSFileProviderExtensionActionIdentifier("\(prefix)OpenInBrowserAction")
     }
+
+    ///
+    /// Custom actions to lock and unlock a file for others.
+    ///
+    /// The raw values must be maintained manually and redundantly in the custom actions of the file provider extension target declared at build time.
+    ///
+    static var lock: NSFileProviderExtensionActionIdentifier {
+        NSFileProviderExtensionActionIdentifier("\(prefix)LockAction")
+    }
+
+    static var unlock: NSFileProviderExtensionActionIdentifier {
+        NSFileProviderExtensionActionIdentifier("\(prefix)UnlockAction")
+    }
 }

@@ -1,8 +1,24 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ has locked this file." : {
+      "comment" : "A Finder command about a file somebody else locked. The argument is the person's name.",
+      "extractionState" : "manual"
+    },
+    "An app has locked this file." : {
+      "comment" : "A Finder command about a file which a program of the person has locked.",
+      "extractionState" : "manual"
+    },
     "Before uploading the saved file, check whether a copy already exists on the server." : {
       "comment" : "Recovery guidance for a conflict copy whose upload result is unknown.",
+      "extractionState" : "manual"
+    },
+    "Bruma could not reach your server." : {
+      "comment" : "A command about locks or shares which got no answer from the server.",
+      "extractionState" : "manual"
+    },
+    "Someone else has locked this file." : {
+      "comment" : "A Finder command about a file somebody else locked.",
       "extractionState" : "manual"
     },
     "The upload could not be confirmed. To keep your edits, copy this file to a local folder that isn't synced." : {
@@ -1797,6 +1813,10 @@
     },
     "The other downloads were removed." : {
       "comment" : "Result of Remove Downloaded Items.",
+      "extractionState" : "manual"
+    },
+    "Your server refused the request." : {
+      "comment" : "A command about locks or shares which was refused.",
       "extractionState" : "manual"
     }
   },

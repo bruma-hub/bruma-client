@@ -109,4 +109,13 @@ struct AccountSettingsTests {
         #expect(first.dialogName(among: [first, second]) == "Ana (ana)")
         #expect(first.dialogName(among: [first, elsewhere]) == "Ana")
     }
+
+    @Test func aRebuildSaysWhatIsLostBeforeItStarts() {
+        let prompt = RemovalPrompt.rebuild(name: "Ana Ruiz", server: "cloud.example.com")
+
+        #expect(prompt.title == "Rebuild the Finder folder of “Ana Ruiz — cloud.example.com”?")
+        #expect(prompt.message.contains("What you keep downloaded has to be chosen again."))
+        #expect(prompt.message.contains("Deletions, renames and moves that did not reach the server are not carried out there."))
+        #expect(prompt.buttons.map(\.title) == ["Rebuild", "Cancel"])
+    }
 }

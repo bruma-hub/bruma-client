@@ -275,6 +275,11 @@ final class ServerAccess: RemoteInterface {
         return try await server.lockUnlockFile(serverUrlFileName: serverUrlFileName, type: type, shouldLock: shouldLock, account: account, options: options, taskHandler: taskHandler)
     }
 
+    func sendOCS(_ request: OCSRequest, account: Account) async -> OCSResponse {
+        guard !isClosed || request.method == "GET" else { return OCSResponse(status: nil) }
+        return await server.sendOCS(request, account: account)
+    }
+
     // MARK: - Reading
 
     private func note(read error: NKError) {

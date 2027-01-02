@@ -712,6 +712,31 @@ final class SessionRestorationTests: Sendable {
         #expect(try database.openFailures().totalCount == 1)
     }
 
+    /// A rebuilt Finder folder has the same domain, and the app deleted the database of the old one.
+    @Test func afterForgettingTheSessionANewDatabaseIsOpenedWithoutAFault() async throws {
+        saveSession()
+        do {
+            let provider = makeProvider()
+            defer { provider.invalidate() }
+            _ = try await provider.awaitAccount()
+            #expect(provider.dbManager != nil)
+            var forgotten: Bool?
+            provider.forgetSession { forgotten = $0 }
+            #expect(forgotten == true)
+        }
+        try removeDatabase()
+
+        let next = makeProvider()
+        defer { next.invalidate() }
+        #expect(try await code(reply(configure(next, with: account))) == nil)
+
+        let fault = await withCheckedContinuation { continuation in
+            next.getDatabaseFault { continuation.resume(returning: $0) }
+        }
+        #expect(fault == nil)
+        #expect(next.dbManager != nil)
+    }
+
     /// The setup had authenticated its account right before the removal.
     @Test func aSetupOvertakenByTheRemovalPublishesNoDatabase() async throws {
         saveSession()

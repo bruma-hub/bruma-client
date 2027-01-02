@@ -187,10 +187,10 @@ extension BlockSyncTests {
 
             #expect(created.error == nil)
             #expect(fixture.files(sent: "LOCK") == ["Folder/" + document])
-            let requests = fixture.server.requests.count
+            fixture.server.forgetRequests()
             #expect(await fixture.delete(try #require(created.identifier)) == nil)
-            #expect(fixture.files(sent: "UNLOCK") == ["Folder/" + document])
-            #expect(fixture.server.requests.count == requests + 1)
+            let requests = fixture.server.requests.map { "\($0.method) \($0.path.components(separatedBy: "/files/\(fixture.server.account.id)/").last ?? "")" }
+            #expect(requests == ["PROPFIND Folder/" + document, "UNLOCK Folder/" + document])
         }
 
         @Test(arguments: [
@@ -267,6 +267,8 @@ extension BlockSyncTests {
             let fixture = try await UnknownItemFixture.listing("Folder/Report.docx", "Folder/Notes.docx")
             defer { fixture.finish() }
             let lockFile = try #require(await fixture.createLockFile("~$Report.docx").identifier)
+            // The earlier build locked the document it recorded.
+            fixture.server["Folder/Notes.docx"]?.lockToken = "files_lock/token"
             try fixture.forgetLockedDocument(of: lockFile, recordedPath: fixture.server.account.davFilesUrl + "/Old name/" + recorded)
 
             #expect(await fixture.delete(lockFile) == nil)
@@ -347,6 +349,37 @@ extension BlockSyncTests {
                 #expect(fixture.files(sent: "UNLOCK").count == 2)
                 #expect(fixture.server["Folder/Document.docx"]?.lockToken == nil)
             }
+        }
+
+        /// The person owns the file and has it open. The lock of this Mac ends, and a colleague locks it before it is closed.
+        @Test(arguments: [2, 0])
+        func closingADocumentLeavesTheLockOfAColleague(lockOwnerType: Int) async throws {
+            let fixture = try await UnknownItemFixture.listing("Folder/Document.docx")
+            defer { fixture.finish() }
+            let lockFile = try #require(await fixture.createLockFile("~$cument.docx").identifier)
+            fixture.server["Folder/Document.docx"]?.lockToken = "theirs"
+            fixture.server["Folder/Document.docx"]?.lockOwner = "colleague"
+            fixture.server["Folder/Document.docx"]?.lockOwnerType = lockOwnerType
+
+            #expect(await fixture.delete(lockFile) == nil)
+
+            #expect(fixture.files(sent: "UNLOCK").isEmpty)
+            #expect(fixture.server["Folder/Document.docx"]?.lockToken == "theirs")
+            #expect(fixture.manager.itemMetadata(ocId: UnknownItemFixture.identifier(11))?.lockOwner == "colleague")
+        }
+
+        @Test func aServerWithoutLockTypesKeepsTheLockForTheSecondProgram() async throws {
+            let fixture = try await UnknownItemFixture.listing("Folder/Document.docx")
+            defer { fixture.finish() }
+            fixture.server["Folder/Document.docx"]?.lockOwnerType = 0
+            let word = try #require(await fixture.createLockFile("~$cument.docx").identifier)
+            let libreOffice = try #require(await fixture.createLockFile(".~lock.Document.docx#").identifier)
+            #expect(fixture.files(sent: "LOCK").count == 2)
+
+            #expect(await fixture.delete(word) == nil)
+            #expect(fixture.files(sent: "UNLOCK").isEmpty)
+            #expect(await fixture.delete(libreOffice) == nil)
+            #expect(fixture.files(sent: "UNLOCK") == ["Folder/Document.docx"])
         }
 
         enum FolderRename: CaseIterable {

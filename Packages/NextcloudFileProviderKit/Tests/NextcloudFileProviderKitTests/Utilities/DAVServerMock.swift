@@ -23,7 +23,10 @@ final class DAVServerMock: Sendable {
         var permissions: String?
         var lockToken: String?
         var lockOwner = "user"
+        /// 0 is a lock of a person, 2 one of a program which holds its token.
+        var lockOwnerType = 2
         var lockTime = 1_700_000_000
+        var lockTimeout = 9_000_000_000
 
         /// The server builds item identifiers from the padded file ID and its instance ID.
         var ocId: String {
@@ -500,7 +503,7 @@ final class DAVServerMock: Sendable {
     private static func lockProperties(of entry: Entry) -> String {
         """
         <nc:lock>1</nc:lock><nc:lock-owner>\(entry.lockOwner)</nc:lock-owner><nc:lock-owner-displayname>User</nc:lock-owner-displayname>\
-        <nc:lock-owner-type>2</nc:lock-owner-type><nc:lock-time>\(entry.lockTime)</nc:lock-time><nc:lock-timeout>9000000000</nc:lock-timeout>
+        <nc:lock-owner-type>\(entry.lockOwnerType)</nc:lock-owner-type><nc:lock-time>\(entry.lockTime)</nc:lock-time><nc:lock-timeout>\(entry.lockTimeout)</nc:lock-timeout>
         """
     }
 

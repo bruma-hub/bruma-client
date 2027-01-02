@@ -53,7 +53,8 @@ extension FilesDatabaseManager {
             target.lockOwnerEditor = lock.ownerEditor
             target.lockOwnerType = lock.ownerType.rawValue
             target.lockTime = lock.time
-            target.lockTimeOut = lock.timeOut
+            // A timeout of 0 or less, which the reply parser adds to the time of the lock, means that it does not end.
+            target.lockTimeOut = lock.timeOut.flatMap { end in lock.time.map { end > $0 } == false ? nil : end }
 
             if let lockedItem, target.etag.utf8.elementsEqual(lockedItem.etag.utf8) || target.hasSameContents(as: lockedItem, lockedVersion: ownLocks.lockedVersion(of: target.ocId)),
                case let etag = lock.etag ?? lockedItem.etag, !etag.utf8.elementsEqual(target.etag.utf8)
@@ -96,7 +97,7 @@ extension FilesDatabaseManager {
         }
     }
 
-    /// Remove the locks that ended by themselves, so the next working-set derivation reports their items. A lock taken by this Mac is left to the program that has the document open.
+    /// Remove the locks that ended by themselves, so the next working-set derivation reports their items. A program's lock taken by this Mac is left to the program that has the document open.
     ///
     /// - Returns: When the next lock ends, or `nil` when none has an end.
     ///
@@ -123,7 +124,7 @@ extension FilesDatabaseManager {
         ItemMetadataRecord.filter(
             ItemMetadataRecord.Columns.lock == true
                 && ItemMetadataRecord.Columns.lockTimeOut != nil
-                && ItemMetadataRecord.Columns.lockToken == nil
+                && (ItemMetadataRecord.Columns.lockToken == nil || ItemMetadataRecord.Columns.lockOwnerType == NKLockType.user.rawValue)
                 && ItemMetadataRecord.Columns.deleted == false
         )
     }

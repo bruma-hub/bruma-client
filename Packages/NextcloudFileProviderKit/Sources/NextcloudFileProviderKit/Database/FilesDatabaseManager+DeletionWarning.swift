@@ -41,17 +41,22 @@ extension FilesDatabaseManager {
         guard domainDefaults.reportedDeletionWarningLimit != limit else { return false }
         let stamped = database.write("Could not report the folders with the new limit of the deletion alert.") { db in
             let folders = ItemMetadataRecord.filter(ItemMetadataRecord.Columns.directory == true && ItemMetadataRecord.Columns.deleted == false)
-            // A folder which a batch of changes delivered has no mark, and only a marked row is reported wherever it is.
-            // The two marks keep what the check for unseen changes makes of a row without one.
-            let unmarked = folders.filter(ItemMetadataRecord.reportedRevisionColumn == nil)
-            try unmarked.filter(ReportedMark.hasVersionOfOwnUpload)
-                .updateAll(db, ItemMetadataRecord.reportedRevisionColumn.set(to: ItemMetadataRecord.otherStateReportedRevision))
-            try unmarked.updateAll(db, ItemMetadataRecord.reportedRevisionColumn.set(to: ReportedMark.unseen))
-            return try folders.updateAll(db, ItemMetadataRecord.Columns.syncTime.set(to: Date().timeIntervalSinceReferenceDate))
+            return try Self.stampForAnotherReport(folders, in: db)
         }
         guard let stamped else { return false }
         domainDefaults.reportedDeletionWarningLimit = limit
         return stamped > 0
+    }
+
+    /// Have the rows handed to the system again, because what it reads from them changed without them.
+    static func stampForAnotherReport(_ items: QueryInterfaceRequest<ItemMetadataRecord>, in db: Database) throws -> Int {
+        // A row which a batch of changes delivered has no mark, and only a marked row is reported wherever it is.
+        // The two marks keep what the check for unseen changes makes of a row without one.
+        let unmarked = items.filter(ItemMetadataRecord.reportedRevisionColumn == nil)
+        try unmarked.filter(ReportedMark.hasVersionOfOwnUpload)
+            .updateAll(db, ItemMetadataRecord.reportedRevisionColumn.set(to: ItemMetadataRecord.otherStateReportedRevision))
+        try unmarked.updateAll(db, ItemMetadataRecord.reportedRevisionColumn.set(to: ReportedMark.unseen))
+        return try items.updateAll(db, ItemMetadataRecord.Columns.syncTime.set(to: Date().timeIntervalSinceReferenceDate))
     }
 
     /// Have `handler` told of files which change what the folders above them count.

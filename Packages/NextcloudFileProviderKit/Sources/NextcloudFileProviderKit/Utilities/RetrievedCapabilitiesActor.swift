@@ -15,6 +15,7 @@ actor RetrievedCapabilitiesActor: Sendable {
     static let shared = RetrievedCapabilitiesActor()
 
     private var data: [String: (capabilities: Capabilities, retrievedAt: Date)] = [:]
+    private var readers: [String: @Sendable (Capabilities) -> Void] = [:]
 
     private(set) var sharedFetches: [String: (identifier: UUID, task: Task<Void, Never>, cancellation: FetchCancellation)] = [:]
     private var sharedFetchContinuations: [String: [UUID: CheckedContinuation<FetchResult, Never>]] = [:]
@@ -105,6 +106,12 @@ actor RetrievedCapabilitiesActor: Sendable {
 
     func setCapabilities(forAccount account: String, capabilities: Capabilities, retrievedAt: Date = Date()) {
         data[account] = (capabilities: capabilities, retrievedAt: retrievedAt)
+        readers[account]?(capabilities)
+    }
+
+    /// Have `reader` told whenever the account's capabilities are read from now on. It replaces the one before.
+    func whenRead(forAccount account: String, _ reader: @escaping @Sendable (Capabilities) -> Void) {
+        readers[account] = reader
     }
 
     func reset() {

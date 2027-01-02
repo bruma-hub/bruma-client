@@ -426,6 +426,11 @@ extension NextcloudKit: RemoteInterface {
         try await lockUnlockFile(serverUrlFileName: serverUrlFileName, type: type, shouldLock: shouldLock, account: account.ncKitAccount, options: options, taskHandler: taskHandler)
     }
 
+    public func sendOCS(_ request: OCSRequest, account: Account) async -> OCSResponse {
+        let session = nkCommonInstance.nksessions.session(forAccount: account.ncKitAccount)
+        return await OCSTransport.send(request, account: account, userAgent: session?.userAgent, configuredAs: session?.sessionData.session.configuration)
+    }
+
     public func restoreFromTrash(
         filename: String,
         account: Account,

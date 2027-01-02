@@ -156,6 +156,75 @@ import Testing
         #expect(removed == result(removed, preserved: kept, notes: [.notChecked]))
     }
 
+    // MARK: - Copies for a rebuild
+
+    private func rebuilding(returning location: URL?, keepsFiles: Bool = true, isEnabled: Bool = true) async throws -> RemovedFolder {
+        var remover = remover(returning: location, keepsFiles: keepsFiles, isEnabled: isEnabled)
+        remover.isUnsent = { $0.lastPathComponent == "unsent" }
+        return try await remover.removeFolder(id: id, savingFiles: true)
+    }
+
+    private func copies() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: records.path).filter { $0.hasSuffix(".copies") }
+    }
+
+    @Test(arguments: [true, false])
+    func aFileMacOSDidNotKeepIsPutBack(returnsALocation: Bool) async throws {
+        defer { finish() }
+        try Data("only here".utf8).write(to: folder.appending(path: "Sub/unsent"))
+
+        let removed = try await rebuilding(returning: returnsALocation ? kept : nil, keepsFiles: false)
+
+        let location = try #require(removed.preserved)
+        #expect(try Data(contentsOf: location.appending(path: "Sub/unsent")) == Data("only here".utf8))
+        #expect(!removed.holdsNoFiles && removed.lostItems.isEmpty)
+        #expect(try copies().isEmpty)
+    }
+
+    @Test func theCopiesLastUntilAnInterruptedRemovalIsFinished() async throws {
+        defer { finish() }
+        try Data("only here".utf8).write(to: folder.appending(path: "Sub/unsent"))
+        steps.whileRemoving.withLock { $0 = { throw Refused() } }
+        await #expect(throws: Refused.self) { try await rebuilding(returning: kept, keepsFiles: false) }
+        #expect(try copies().count == 1)
+
+        let removed = try #require(await finishRemovals().first)
+
+        let location = try #require(removed.preserved)
+        #expect(try Data(contentsOf: location.appending(path: "Sub/unsent")) == Data("only here".utf8))
+        #expect(try copies().isEmpty)
+    }
+
+    @Test func nothingIsRemovedIfAFileCannotBeCopied() async throws {
+        defer { finish() }
+        try Data("only here".utf8).write(to: folder.appending(path: "Sub/unsent"))
+        // A file in the place of the directory of the copies.
+        try Data().write(to: records)
+
+        await #expect(throws: FolderRemovalError.notCopied(path: "Sub/unsent")) { try await rebuilding(returning: kept) }
+
+        #expect(removals == 0)
+    }
+
+    @Test func aFolderThatIsTurnedOffIsNotRemovedForARebuild() async throws {
+        defer { finish() }
+        await #expect(throws: FolderRemovalError.turnedOff) { try await rebuilding(returning: kept, isEnabled: false) }
+        #expect(removals == 0)
+    }
+
+    /// The app ended while the files were copied.
+    @Test func copiesWithoutARecordAreDiscardedAtTheNextLaunch() async throws {
+        defer { finish() }
+        let orphan = records.appending(path: "\(UUID().uuidString).copies")
+        let unplaced = records.appending(path: "\(UUID().uuidString).unplaced")
+        for directory in [orphan, unplaced] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+
+        _ = await finishRemovals()
+
+        #expect(!FileManager.default.fileExists(atPath: orphan.path))
+        #expect(FileManager.default.fileExists(atPath: unplaced.path))
+    }
+
     // MARK: - Interruptions
 
     @Test func anInterruptedRemovalIsFinishedAtTheNextLaunch() async throws {

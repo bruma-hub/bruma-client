@@ -59,6 +59,19 @@
 - (void)forgetSessionWithCompletionHandler:(void (^)(BOOL forgotten))completionHandler;
 
 /**
+ * @brief Whether the account's folder is kept downloaded as a whole, also if chosen in Finder. Nil means that the extension cannot tell.
+ */
+- (void)getKeepsEverythingDownloadedWithCompletionHandler:(void (NS_SWIFT_SENDABLE ^)(NSNumber *keeps))completionHandler;
+
+/**
+ * @brief Keep the account's folder downloaded, or allow its removal again. What the user left out stays left out.
+ *
+ * reportOpenFailuresChangedForDomainIdentifier announces the end. Keeping replies once everything is listed, and fails if this Mac has no room for it.
+ */
+- (void)setKeepsEverythingDownloaded:(BOOL)keeps
+                   completionHandler:(void (NS_SWIFT_SENDABLE ^)(NSError *error))completionHandler;
+
+/**
  * @brief Set the patterns of the files that are not uploaded, and save them for the next launch.
  */
 - (void)setIgnoreList:(NSArray<NSString *> *)ignoreList;

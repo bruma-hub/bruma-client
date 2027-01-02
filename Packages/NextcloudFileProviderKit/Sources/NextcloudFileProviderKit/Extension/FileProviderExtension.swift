@@ -49,6 +49,8 @@ import OSLog
     let deletionQuestionsCheck = SharedCheck()
     let keptFoldersCheck = SharedCheck()
     let keptDownloadRequests = KeptDownloadRequests()
+    /// Counts the requests of the app to keep everything or to release it.
+    let keepEverythingRequests = OSAllocatedUnfairLock(initialState: 0)
     /// The items macOS is asked for, and whether it asked this extension for them since. It does so for items it does not know.
     let itemsLookedUp = OSAllocatedUnfairLock<[NSFileProviderItemIdentifier: Bool]>(initialState: [:])
 
@@ -1176,6 +1178,7 @@ import OSLog
         }
 
         signalAuthenticationResolved()
+        followServerFeatures()
         // What was answered without a database can be tried again.
         manager.signalErrorResolved(NSFileProviderError(.serverUnreachable)) { error in
             if error != nil {

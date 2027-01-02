@@ -17,6 +17,10 @@ let package = Package(
         .library(
             name: "NextcloudFileProviderXPC",
             targets: ["NextcloudFileProviderXPC"]
+        ),
+        .library(
+            name: "NextcloudShareWire",
+            targets: ["NextcloudShareWire"]
         )
     ],
     dependencies: [
@@ -34,10 +38,15 @@ let package = Package(
             path: "Sources/NextcloudFileProviderXPC",
             publicHeadersPath: "include"
         ),
+        // Without dependencies, so that a process which only shows the Share sheet links neither the engine nor its database.
+        .target(
+            name: "NextcloudShareWire"
+        ),
         .target(
             name: "NextcloudFileProviderKit",
             dependencies: [
                 "NextcloudFileProviderXPC",
+                "NextcloudShareWire",
                 .product(name: "NextcloudCapabilitiesKit", package: "NextcloudCapabilitiesKit"),
                 .product(name: "NextcloudKit", package: "NextcloudKit"),
                 .product(name: "RealmSwift", package: "realm-swift"),
@@ -68,7 +77,7 @@ let package = Package(
         ),
         .testTarget(
             name: "NextcloudFileProviderKitTests",
-            dependencies: ["NextcloudFileProviderKit", "TestInterface"]
+            dependencies: ["NextcloudFileProviderKit", "NextcloudShareWire", "TestInterface"]
         )
     ]
 )

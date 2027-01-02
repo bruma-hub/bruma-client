@@ -52,7 +52,7 @@ private struct LiveAccountsSettings: View {
 
     var body: some View {
         @Bindable var selection = selection
-        AccountsSettings(content: AccountsContent(model, removing: removal.removing, asking: removal.asking), selection: $selection.account, actions: actions)
+        AccountsSettings(content: AccountsContent(model, removing: removal.removing, asking: removal.asking, rebuilding: removal.rebuilding), selection: $selection.account, actions: actions)
             .background(WindowReader(window: $window))
     }
 
@@ -67,6 +67,11 @@ private struct LiveAccountsSettings: View {
                 Task { [window] in await removal.remove(session, with: removalActions(on: window)) }
             },
             showInFinder: { id in Task { await session(id)?.showInFinder() } },
+            keepEverything: { id, keeps in Task { await session(id)?.setKeepsEverything(keeps) } },
+            rebuild: { id in
+                guard let session = session(id) else { return }
+                Task { [window] in await removal.rebuild(session, with: removalActions(on: window)) }
+            },
             openInBrowser: { session($0)?.openInBrowser() },
             perform: { button, id in
                 switch button {
@@ -99,7 +104,7 @@ private struct LiveAccountsSettings: View {
         alert.informativeText = prompt.message
         for button in prompt.buttons {
             let added = alert.addButton(withTitle: button.title)
-            if button == .remove {
+            if button == .remove || button == .rebuild {
                 added.hasDestructiveAction = true
                 // Return must not answer a question that loses something.
                 added.keyEquivalent = ""

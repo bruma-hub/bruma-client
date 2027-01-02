@@ -34,7 +34,7 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
     }
 
     private var lockStateAllowsModifications: Bool {
-        metadata.lock == false || lockHasExpired || (
+        metadata.lock == false || lockHasExpired || metadata.isUserLocked(by: account.id) || (
             metadata.lockOwnerType == NKLockType.token.rawValue &&
                 account.id == metadata.lockOwner &&
                 metadata.lockToken != nil
@@ -95,6 +95,9 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
         return capabilities
     }
 
+    /// To be raised when ``userInfo`` gets another meaning.
+    private static let userInfoRevision = 1
+
     public var itemVersion: NSFileProviderItemVersion {
         // `metadataVersion` embeds the running extension's `CFBundleShortVersionString`
         // alongside the server etag so the framework's cached snapshot is detected as stale
@@ -110,7 +113,10 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
         // to the etag.
         //
         let extensionVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        // The extension version stays the same between builds, and the settings change without the item.
+        let settings = dbManager.domainDefaults
         var metadataVersionString = "\(metadata.etag)|\(extensionVersion)"
+        metadataVersionString += "|\(Self.userInfoRevision)\(settings.serverCanLock ? 1 : 0)\(settings.serverCanShare ? 1 : 0)"
         let includesLocation = metadata.isPendingConflictCopy || metadata.awaitsUploadVerification
         if includesLocation {
             metadataVersionString += "|\(parentItemIdentifier.rawValue)|\(metadata.fileName)"
@@ -299,10 +305,7 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
         }
 
         // `lockStateAllowsModifications` already treats a lapsed lock as released.
-        if metadata.lock,
-           !lockStateAllowsModifications,
-           metadata.lockOwnerType != NKLockType.user.rawValue || metadata.lockOwner != account.username
-        {
+        if metadata.lock, !lockStateAllowsModifications {
             return [
                 .userReadable
             ]
@@ -332,6 +335,16 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
             // Note that only files, not folders, should be lockable/unlockable
             userInfoDict["locked"] = metadata.lock
         }
+
+        let lockable = dbManager.domainDefaults.serverCanLock
+            && metadata.allowsRemoteActions
+            && !metadata.directory
+            && !metadata.isTrashed
+            && !metadata.isLockFileOfLocalOrigin
+            && metadata.uploaded
+            && !metadata.fileId.isEmpty
+        userInfoDict["displayLock"] = lockable && metadata.permissions.uppercased().contains("W") && (!metadata.lock || lockHasExpired)
+        userInfoDict["displayUnlock"] = lockable && metadata.isUserLocked(by: account.id)
 
         userInfoDict["displayKeepDownloaded"] = !metadata.keepDownloaded
         userInfoDict["displayAllowAutoEvicting"] = metadata.keepDownloaded
@@ -382,8 +395,9 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
         //   uploaded yet (`uploaded == false` ⇒ no server-side record).
         // The numeric `fileId` check is defensive — a successfully uploaded
         // item should always carry one, and internal links require it.
-        userInfoDict["displayOpenInBrowser"] = metadata.allowsRemoteActions
-            && ![.rootContainer, .trashContainer].contains(itemIdentifier)
+        // The main folder has no file ID and stands for all files.
+        userInfoDict["displayOpenInBrowser"] = itemIdentifier == .rootContainer || metadata.allowsRemoteActions
+            && itemIdentifier != .trashContainer
             && !metadata.isLockFileOfLocalOrigin
             && metadata.uploaded
             && !metadata.fileId.isEmpty
@@ -397,6 +411,7 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
 
         // https://docs.nextcloud.com/server/latest/developer_manual/client_apis/WebDAV/basic.html
         if metadata.allowsRemoteActions,
+           dbManager.domainDefaults.serverCanShare,
            metadata.permissions.uppercased().contains("R"),
            ![.rootContainer, .trashContainer].contains(itemIdentifier)
         {

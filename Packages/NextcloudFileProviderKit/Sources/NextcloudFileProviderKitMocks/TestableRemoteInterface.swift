@@ -146,6 +146,10 @@ public struct TestableRemoteInterface: RemoteInterface, @unchecked Sendable {
         throw NKError.invalidResponseError
     }
 
+    public func sendOCS(_: OCSRequest, account _: Account) async -> OCSResponse {
+        OCSResponse(status: nil)
+    }
+
     public func listingTrashAsync(
         filename _: String?,
         showHiddenFiles _: Bool,

@@ -742,6 +742,9 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
     /// When set, every lock or unlock call throws this error without changing the mock item.
     public var lockUnlockError: NKError?
 
+    public var ocsHandler: ((OCSRequest) -> OCSResponse)?
+    public private(set) var sentOCSRequests = [OCSRequest]()
+
     public var enumerateHandler: (@Sendable () async -> Void)?
 
     /// Handler to track enumerate calls
@@ -1739,6 +1742,11 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         }
 
         return lockUnlockResult
+    }
+
+    public func sendOCS(_ request: OCSRequest, account _: Account) async -> OCSResponse {
+        sentOCSRequests.append(request)
+        return ocsHandler?(request) ?? OCSResponse(status: nil)
     }
 
     public func listingTrashAsync(

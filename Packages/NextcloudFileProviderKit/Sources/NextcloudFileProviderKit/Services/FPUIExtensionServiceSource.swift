@@ -13,8 +13,6 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
     let logger: FileProviderLogger
     let serviceName = fpUiExtensionServiceName
     let fpExtension: FileProviderExtension
-    /// Called when a request has to wait until the account is set up.
-    var onWaitingForAccount: @Sendable () -> Void = {}
 
     var isRestricted: Bool {
         true
@@ -113,25 +111,14 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
         var permissions: Int { ShareRules.itemPermissions(item.permissions.uppercased()) }
     }
 
-    /// Waits for the account, because the sheet can ask an extension that macOS has only just started.
-    private func shareableItem(_ identifier: NSFileProviderItemIdentifier) async throws -> Shareable {
-        // A blocked extension gets no account to wait for.
-        guard !fpExtension.blockSync else { throw CommandRefusal.unreachable }
-
-        let account = try await fpExtension.awaitAccount(onWaiting: onWaitingForAccount)
-
-        guard let database = fpExtension.usableDatabase else {
+    private func shareableItem(_ identifier: NSFileProviderItemIdentifier) throws -> Shareable {
+        guard !fpExtension.blockSync, let account = fpExtension.ncAccount else {
             throw CommandRefusal.unreachable
         }
 
         guard identifier != .rootContainer, identifier != .trashContainer,
-              let item = database.itemMetadataForRemoteAction(identifier), item.uploaded
-        else {
-            logger.error("A request about shares named an item which is not known as synced.")
-            throw CommandRefusal.unknownItem
-        }
-
-        guard !item.isTrashed, !item.isLockFileOfLocalOrigin,
+              let item = fpExtension.usableDatabase?.itemMetadataForRemoteAction(identifier),
+              item.uploaded, !item.isTrashed, !item.isLockFileOfLocalOrigin,
               item.permissions.uppercased().contains("R"),
               let path = account.filesRootRelativePath(for: item.remotePath(), sourceMetadata: item)
         else {
@@ -144,10 +131,9 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
 
     /// `nil` for a server without sharing.
     private func sharingCapabilities(_ account: Account) async throws -> FilesSharing? {
-        let (_, capabilities, _, error) = await fpExtension.remote.currentCapabilities(account: account)
-
-        // A refused sign-in must not read as an unreachable server.
-        guard let capabilities else { throw CommandRefusal.of(error) }
+        guard let capabilities = await fpExtension.remote.currentCapabilities(account: account).capabilities else {
+            throw CommandRefusal.unreachable
+        }
 
         return capabilities.filesSharing
     }
@@ -162,7 +148,7 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
     }
 
     func sheetInfo(identifier: NSFileProviderItemIdentifier) async throws -> Data {
-        let shareable = try await shareableItem(identifier)
+        let shareable = try shareableItem(identifier)
         let sharing = try await sharingCapabilities(shareable.account)
         let link = sharing?.publicLink
         let canEdit = ShareRules.canEdit(shareable.permissions)
@@ -179,24 +165,22 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
             expiryDays: link?.expireDateEnforced == true ? link?.expireDateDays : nil,
             minimumSearchLength: sharing?.sharee?.minSearchStringLength ?? 0,
             linkEditingAllowed: canEdit && (!shareable.item.directory || link?.allowUpload == true),
-            otherShares: others,
-            newShareAllowsEditing: canEdit && ShareRules.newSharesAllowEditing(defaults: sharing?.defaultPermissions ?? 0),
-            browserLink: shareable.item.fileId.isEmpty ? nil : shareable.account.serverUrl + "/index.php/f/" + shareable.item.fileId
+            otherShares: others
         ))
     }
 
     func shares(identifier: NSFileProviderItemIdentifier) async throws -> Data {
-        let shareable = try await shareableItem(identifier)
+        let shareable = try shareableItem(identifier)
         return try await JSONEncoder().encode(shareable.requests.shares(of: shareable.path).managed.map(\.summary))
     }
 
     func searchSharees(identifier: NSFileProviderItemIdentifier, text: String) async throws -> Data {
-        let shareable = try await shareableItem(identifier)
+        let shareable = try shareableItem(identifier)
         return try await JSONEncoder().encode(shareable.requests.sharees(matching: text, isFolder: shareable.item.directory))
     }
 
     func create(identifier: NSFileProviderItemIdentifier, draft: Data) async throws -> Data {
-        let shareable = try await shareableItem(identifier)
+        let shareable = try shareableItem(identifier)
         let wanted = try JSONDecoder().decode(ShareDraft.self, from: draft)
 
         let permissions = if wanted.kind == .link {
@@ -212,7 +196,7 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
     }
 
     func update(identifier: NSFileProviderItemIdentifier, change: Data) async throws {
-        let shareable = try await shareableItem(identifier)
+        let shareable = try shareableItem(identifier)
         let wanted = try JSONDecoder().decode(ShareChange.self, from: change)
         let share = try await ownShare(wanted.id, of: shareable)
         guard wanted.allowsEditing == nil || share.summary.canChangeEditing else {
@@ -227,7 +211,7 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
     }
 
     func delete(identifier: NSFileProviderItemIdentifier, shareID: String) async throws {
-        let shareable = try await shareableItem(identifier)
+        let shareable = try shareableItem(identifier)
         _ = try await ownShare(shareID, of: shareable)
         try await shareable.requests.delete(shareID)
     }

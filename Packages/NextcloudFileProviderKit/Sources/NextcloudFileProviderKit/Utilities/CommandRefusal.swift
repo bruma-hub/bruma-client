@@ -14,10 +14,6 @@ enum CommandRefusal {
         error(String(localized: "Your server refused the request.", bundle: .module))
     }
 
-    static var unknownItem: NSError {
-        error(String(localized: "Bruma does not know this item as synced. Try again when it is.", bundle: .module))
-    }
-
     static var lockedByApp: NSError {
         error(String(localized: "An app has locked this file.", bundle: .module))
     }

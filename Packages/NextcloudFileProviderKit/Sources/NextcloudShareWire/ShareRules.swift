@@ -26,8 +26,6 @@ public enum ShareRules {
     /// A share which cannot be read, such as a link for uploads only, must not become readable by switching "Allow editing".
     public static func canChangeEditing(_ permissions: Int) -> Bool { permissions & read != 0 }
 
-    public static func newSharesAllowEditing(defaults: Int) -> Bool { defaults == 0 || canEdit(defaults) }
-
     public static func linkPermissions(allowsEditing: Bool, item: Int, isFolder: Bool) -> Int {
         guard allowsEditing else { return read }
 

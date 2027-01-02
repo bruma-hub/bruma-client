@@ -733,10 +733,17 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(rootItem.children.count, 1)
         XCTAssertEqual(remoteItem.data, remoteContents)
         XCTAssertNil(dbManager.itemMetadata(ocId: templateMetadata.ocId))
-        XCTAssertEqual(
-            dbManager.pendingCreateUpload(itemIdentifier: templateMetadata.ocId)?.checksum,
-            committedBeforeReply && !shouldRecover ? Self.attemptedChecksum : nil
-        )
+        let record = dbManager.pendingCreateUpload(itemIdentifier: templateMetadata.ocId)
+        if shouldRecover {
+            XCTAssertEqual(record?.isFinished, true)
+            XCTAssertEqual(record?.remotePath, remotePath)
+            XCTAssertEqual(record?.checksum, Self.attemptedChecksum)
+            XCTAssertEqual(record?.baseOcId, committedIdentifier)
+            XCTAssertEqual(record?.baseEtag, remoteItem.versionIdentifier)
+        } else {
+            XCTAssertEqual(record?.checksum, committedBeforeReply ? Self.attemptedChecksum : nil)
+            XCTAssertNotEqual(record?.isFinished, true)
+        }
         if committedBeforeReply {
             XCTAssertEqual(retryTargetReads, destinationInitiallyAbsent ? 2 : 1)
             if forcedChunkSize == nil {
@@ -962,7 +969,12 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
                 XCTAssertEqual(created?.metadata.etag, file.versionIdentifier)
                 XCTAssertEqual(file.data, updatedContents)
                 XCTAssertEqual(dbManager.itemMetadata(ocId: file.identifier)?.size, Int64(updatedContents.count))
-                XCTAssertNil(dbManager.pendingCreateUpload(itemIdentifier: metadata.ocId))
+                let record = dbManager.pendingCreateUpload(itemIdentifier: metadata.ocId)
+                XCTAssertEqual(record?.isFinished, true)
+                XCTAssertEqual(record?.remotePath, destination)
+                XCTAssertEqual(record?.checksum, Self.replacementChecksum)
+                XCTAssertEqual(record?.baseOcId, file.identifier)
+                XCTAssertEqual(record?.baseEtag, file.versionIdentifier)
                 if chunkSize == nil {
                     XCTAssertEqual(remoteInterface.lastUploadIfMatchHeader, "\"\(previousEtag)\"")
                     XCTAssertNil(remoteInterface.lastUploadIfNoneMatchHeader)
@@ -1081,7 +1093,11 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         let createdIdentifier = try XCTUnwrap(created?.itemIdentifier.rawValue)
         XCTAssertEqual(rootItem.children.map(\.identifier), [createdIdentifier])
         XCTAssertEqual(dbManager.itemMetadata(ocId: createdIdentifier)?.uploaded, true)
-        XCTAssertNil(dbManager.pendingCreateUpload(itemIdentifier: metadata.ocId))
+        let record = dbManager.pendingCreateUpload(itemIdentifier: metadata.ocId)
+        XCTAssertEqual(record?.isFinished, true)
+        XCTAssertEqual(record?.checksum, Self.attemptedChecksum)
+        XCTAssertEqual(record?.baseOcId, createdIdentifier)
+        XCTAssertEqual(record?.baseEtag, created?.metadata.etag)
         XCTAssertEqual(remoteInterface.uploadOperationCount, 1)
     }
 

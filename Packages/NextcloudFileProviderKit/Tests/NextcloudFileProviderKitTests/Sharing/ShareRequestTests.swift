@@ -344,61 +344,8 @@ struct ShareServiceTests {
 
         #expect(info == ShareSheetInfo(
             name: "report.txt", isFolder: false, canShare: true, linkAllowed: true, editingAllowed: true,
-            passwordEnforced: true, expiryEnforced: true, expiryDays: 7, minimumSearchLength: 2,
-            browserLink: server.account.serverUrl + "/index.php/f/42"
+            passwordEnforced: true, expiryEnforced: true, expiryDays: 7, minimumSearchLength: 2
         ))
-    }
-
-    @Test func aSheetOpenedBeforeTheAccountIsSetUpIsAnsweredOnceItIs() async throws {
-        defer { finish() }
-        let item = add("report")
-        provider.ncAccount = nil
-        let source = service
-        let (waits, wait) = AsyncStream<Void>.makeStream()
-        source.onWaitingForAccount = { wait.yield() }
-        async let answer = source.sheetInfo(identifier: item)
-        try #require(try await nextTestValue(from: waits, timeout: asyncTestTimeout) != nil)
-
-        provider.ncAccount = server.account
-        provider.signalAccountReady()
-
-        #expect(try await JSONDecoder().decode(ShareSheetInfo.self, from: answer).canShare)
-    }
-
-    @Test func aRevokedSignInIsNotReportedAsAnUnreachableServer() async throws {
-        defer { finish() }
-        let item = add("report")
-        server.answer { request in
-            request.path.hasSuffix("/cloud/capabilities") ? .init(status: 401) : nil
-        }
-
-        let error = await #expect(throws: NSError.self) { try await service.sheetInfo(identifier: item) }
-
-        #expect(error?.domain == NSFileProviderErrorDomain)
-        #expect(error?.code == NSFileProviderError.Code.notAuthenticated.rawValue)
-    }
-
-    @Test func aSearchAnswerWhichCannotBeReadIsAnError() async throws {
-        defer { finish() }
-        let item = add("report")
-        server.answer { request in
-            if request.path.hasSuffix("/cloud/capabilities") { return sharingServer }
-            guard request.path.contains("/files_sharing/") else { return nil }
-            return .init(status: 200, body: ocs(#""unreadable""#))
-        }
-
-        await #expect(throws: NSError.self) { try await service.searchSharees(identifier: item, text: "bo") }
-    }
-
-    @Test func anItemWhichIsNotKnownIsNotBlamedOnTheServer() async throws {
-        defer { finish() }
-
-        let error = await #expect(throws: NSError.self) {
-            try await service.sheetInfo(identifier: .init("__fp/fs/docID(12)"))
-        }
-
-        #expect(error?.localizedDescription == "Bruma does not know this item as synced. Try again when it is.")
-        #expect(sent.withLock { $0 }.isEmpty)
     }
 
     @Test func theSheetLearnsOfSharesItDoesNotManageWithoutTheirNames() async throws {
@@ -452,12 +399,6 @@ struct ShareServiceTests {
         }
 
         #expect(sent.withLock { $0 }.isEmpty)
-    }
-
-    @Test func aDefaultOfReadingOnlyStartsNewSharesWithoutEditing() {
-        #expect(ShareRules.newSharesAllowEditing(defaults: 0))
-        #expect(ShareRules.newSharesAllowEditing(defaults: 31))
-        #expect(!ShareRules.newSharesAllowEditing(defaults: 17))
     }
 
     @Test func aChangeOfTheRightsLeavesPasswordAndDate() async throws {

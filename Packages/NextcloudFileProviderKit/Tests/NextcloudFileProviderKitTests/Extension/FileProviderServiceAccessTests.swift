@@ -6,7 +6,6 @@
 import Foundation
 @testable import NextcloudFileProviderKit
 import NextcloudFileProviderXPC
-import NextcloudShareWire
 @testable import NextcloudKit
 import Testing
 @testable import TestInterface
@@ -47,30 +46,6 @@ struct FileProviderServiceAccessTests {
         return try #require(try await nextTestValue(from: answers, timeout: Self.hangTimeout)).get()
     }
 
-    /// Connects to the sheet's service as the UI extension does, and returns once it has answered.
-    private func askTheSheetsService(of provider: FileProviderExtension) async throws {
-        let source = FPUIExtensionServiceSource(fpExtension: provider)
-        let connection = try NSXPCConnection(listenerEndpoint: source.makeListenerEndpoint())
-        connection.remoteObjectInterface = NSXPCInterface(with: FPUIExtensionService.self)
-        connection.resume()
-        defer { connection.invalidate() }
-        let (answers, answer) = AsyncStream<Result<Void, any Error>>.makeStream()
-
-        let asking = Task {
-            let service = connection.remoteObjectProxyWithErrorHandler { @Sendable error in
-                answer.yield(.failure(error))
-            } as? any FPUIExtensionService
-            guard let service else { return }
-            _ = await service.userAgent()
-            answer.yield(.success(()))
-        }
-        defer { asking.cancel() }
-
-        try #require(try await nextTestValue(from: answers, timeout: Self.hangTimeout)).get()
-        // The listener holds its delegate weakly.
-        withExtendedLifetime(source) {}
-    }
-
     @Test func bothServicesAreRestricted() {
         let provider = makeProvider()
         defer { provider.invalidate() }
@@ -80,7 +55,7 @@ struct FileProviderServiceAccessTests {
     }
 
     @Test(arguments: [NSFileProviderItemIdentifier.rootContainer, .init("item")])
-    func theAppsAndTheSheetsServicesAreOffered(for item: NSFileProviderItemIdentifier) async throws {
+    func onlyTheClientCommunicationServiceIsOffered(for item: NSFileProviderItemIdentifier) async throws {
         let provider = makeProvider()
         defer { provider.invalidate() }
         let (answers, answer) = AsyncStream<[NSFileProviderServiceName]>.makeStream()
@@ -90,7 +65,7 @@ struct FileProviderServiceAccessTests {
             answer.finish()
         }
 
-        #expect(try await nextTestValue(from: answers, timeout: Self.hangTimeout) == [provider.serviceName, fpUiExtensionServiceName])
+        #expect(try await nextTestValue(from: answers, timeout: Self.hangTimeout) == [provider.serviceName])
     }
 
     @Test func aClientThatMeetsTheRequirementIsAccepted() async throws {
@@ -109,21 +84,6 @@ struct FileProviderServiceAccessTests {
         #expect(error?.code == .xpcConnectionInterrupted)
         #expect(provider.connections.isEmpty)
         #expect(provider.app == nil)
-    }
-
-    @Test func theSheetsServiceAcceptsAClientThatMeetsTheRequirement() async throws {
-        let provider = makeProvider(clientCodeRequirement: { Self.anyClient })
-        defer { provider.invalidate() }
-
-        await #expect(throws: Never.self) { try await askTheSheetsService(of: provider) }
-    }
-
-    @Test func theSheetsServiceRejectsAClientOfAnotherTeam() async throws {
-        let provider = makeProvider(clientCodeRequirement: { try ClientCodeRequirement.signedByTeam("ABCDE12345") })
-        defer { provider.invalidate() }
-
-        let error = await #expect(throws: CocoaError.self) { try await askTheSheetsService(of: provider) }
-        #expect(error?.code == .xpcConnectionInterrupted)
     }
 
     @Test func anExtensionWithoutTeamOffersNoEndpoint() {

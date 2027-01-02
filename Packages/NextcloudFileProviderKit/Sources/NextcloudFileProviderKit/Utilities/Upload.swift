@@ -236,9 +236,17 @@ private func performUpload(
         let (metadata, responseBody) = destination
         guard !metadata.directory,
               priorAttempt.baseOcId == nil || priorAttempt.baseOcId == metadata.ocId,
-              !metadata.etag.isEmpty
+              !metadata.etag.isEmpty,
+              // Answering with another item's identifier, or writing to it, would replace what macOS has under it.
+              metadata.ocId == itemIdentifier || !dbManager.holdsLocalWork(onItem: metadata.ocId)
         else {
             return nil
+        }
+        // macOS did not hear of this success. Only the very version made then, offered with the same contents, is done.
+        if priorAttempt.isFinished {
+            guard priorAttempt.baseEtag == metadata.etag, priorAttempt.checksum == createChecksum, metadata.size == fileSize else { return nil }
+            uploadLogger.info("Recognized a file create which had succeeded.", [.item: metadata.ocId, .url: remotePath])
+            return .finished((metadata.ocId, metadata.etag, metadata.date, metadata.size, nil, priorAttempt))
         }
         if priorAttempt.baseOcId != nil, priorAttempt.baseEtag == metadata.etag {
             return .replace(metadata)
@@ -418,8 +426,9 @@ private func performUpload(
     }
 
     func restorePriorAttempt(replacing attempt: PendingCreateUploadRecord) {
-        if let priorAttempt {
-            _ = dbManager.recordPendingCreateUpload(priorAttempt, replacing: attempt)
+        // A success under another path stays known.
+        if let previous = priorAttempt ?? pendingAttempt.flatMap({ $0.isFinished ? $0 : nil }) {
+            _ = dbManager.recordPendingCreateUpload(previous, replacing: attempt)
         } else {
             dbManager.discardPendingCreateUpload(attempt)
         }

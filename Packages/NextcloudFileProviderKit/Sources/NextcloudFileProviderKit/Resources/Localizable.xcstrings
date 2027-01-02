@@ -13,10 +13,6 @@
       "comment" : "Recovery guidance for a conflict copy whose upload result is unknown.",
       "extractionState" : "manual"
     },
-    "Bruma does not know this item as synced. Try again when it is." : {
-      "comment" : "The Share sheet was opened for an item which is not synced.",
-      "extractionState" : "manual"
-    },
     "Bruma could not reach your server." : {
       "comment" : "A command about locks or shares which got no answer from the server.",
       "extractionState" : "manual"

@@ -146,10 +146,102 @@ extension DatabaseTestSuites {
             #expect(manager.itemMetadata(ocId: originalFile.ocId) == nil)
             #expect(reopened.pendingCreateUpload(itemIdentifier: attempt.itemIdentifier)?.attemptIdentifier == newer.attemptIdentifier)
 
-            let renamedFile = DatabaseTestSuites.makeFile(ocId: "renamed", fileName: "renamed.txt")
+            var renamedFile = DatabaseTestSuites.makeFile(ocId: "renamed", fileName: "renamed.txt")
+            renamedFile.etag = "renamed-etag"
             #expect(reopened.saveCreatedFile(renamedFile, attempt: newer))
             #expect(manager.itemMetadata(ocId: renamedFile.ocId)?.fileName == "renamed.txt")
-            #expect(manager.pendingCreateUpload(itemIdentifier: attempt.itemIdentifier) == nil)
+            let finished = try #require(manager.pendingCreateUpload(itemIdentifier: attempt.itemIdentifier))
+            #expect(finished.isFinished)
+            #expect(finished.remotePath == newer.remotePath)
+            #expect(finished.checksum == newer.checksum)
+            #expect(finished.baseOcId == "renamed")
+            #expect(finished.baseEtag == "renamed-etag")
+        }
+
+        /// A sweep can fail for a long time, as while macOS holds any item.
+        @Test func onlyTheNewestFinishedCreationsAreKept() throws {
+            var file = DatabaseTestSuites.makeFile(ocId: "file-id", fileName: "file.txt")
+            file.etag = "etag"
+            let limit = FilesDatabaseManager.keptFinishedCreations
+            let unanswered = makePendingCreateAttempt(for: "unanswered")
+            let foreign = try #require(makePendingCreateAttempt(for: "old-0", account: "other").finished(as: file))
+            let old = try (0 ..< limit).map { number in
+                var record = try #require(makePendingCreateAttempt(for: "old-\(number)").finished(as: file))
+                record.startedAt = Double(number + 1)
+                return record
+            }
+            try manager.database.writer.write { db in
+                for record in old + [foreign] { try record.insert(db) }
+            }
+            try markCreateAttemptAsOld(foreign)
+            try #require(manager.recordPendingCreateUpload(unanswered))
+            try markCreateAttemptAsOld(unanswered)
+            let latest = makePendingCreateAttempt(for: "latest")
+            try #require(manager.recordPendingCreateUpload(latest))
+
+            try #require(manager.saveCreatedFile(file, attempt: latest))
+
+            #expect(manager.pendingCreateUpload(itemIdentifier: "latest")?.isFinished == true)
+            #expect(manager.pendingCreateUpload(itemIdentifier: "old-0") == nil)
+            #expect(manager.pendingCreateUpload(itemIdentifier: "old-1") != nil)
+            #expect(manager.pendingCreateUpload(itemIdentifier: "unanswered") != nil)
+            let foreignCount = try manager.database.writer.read { try PendingCreateUploadRecord.filter(Column("account") == "other").fetchCount($0) }
+            #expect(foreignCount == 1)
+        }
+
+        private func finishCreation(of itemIdentifier: String) throws -> PendingCreateUploadRecord {
+            var file = DatabaseTestSuites.makeFile(ocId: "file-id", fileName: "file.txt")
+            file.etag = "etag"
+            let attempt = makePendingCreateAttempt(for: itemIdentifier)
+            try #require(manager.recordPendingCreateUpload(attempt))
+            try #require(manager.saveCreatedFile(file, attempt: attempt))
+            return try #require(manager.pendingCreateUpload(itemIdentifier: itemIdentifier))
+        }
+
+        @Test func aSweepKeepsFinishedCreations() throws {
+            let (cleanup, barriers) = makeCreateUploadJournalCleanup()
+            defer { cleanup.invalidate() }
+            _ = try finishCreation(of: "finished-item")
+            try #require(manager.recordPendingCreateUpload(makePendingCreateAttempt(for: "unanswered-item")))
+
+            cleanup.setDatabase(manager)
+            cleanup.schedule()
+            let endBarrier = try #require(barriers.withLock { $0.first })
+            endBarrier(nil)
+
+            #expect(manager.pendingCreateUpload(itemIdentifier: "finished-item")?.isFinished == true)
+            #expect(manager.pendingCreateUpload(itemIdentifier: "unanswered-item") == nil)
+        }
+
+        /// The record has the path of the file.
+        @Test func removingTheAccountForgetsFinishedCreations() throws {
+            _ = try finishCreation(of: "finished-item")
+
+            try manager.eraseFailures()
+
+            #expect(manager.pendingCreateUpload(itemIdentifier: "finished-item") == nil)
+        }
+
+        /// An edit of the server's item can arrive after the creation was compared with it.
+        @Test func aFinishedCreationDoesNotReplaceAnEditedItem() throws {
+            let finished = try finishCreation(of: "finished-item")
+            try manager.database.writer.write { try UnsentEditRecord(itemIdentifier: "file-id", offer: "offer").insert($0) }
+
+            let file = DatabaseTestSuites.makeFile(ocId: "file-id", fileName: "file.txt")
+
+            #expect(!manager.saveCreatedFile(file, attempt: finished))
+        }
+
+        /// macOS never offers that item again as the same new file.
+        @Test func anEditUploadedAsANewFileLeavesNoAttempt() throws {
+            var file = DatabaseTestSuites.makeFile(ocId: "file-id", fileName: "file.txt")
+            file.etag = "etag"
+            let attempt = makePendingCreateAttempt(for: "edited-item")
+            try #require(manager.recordPendingCreateUpload(attempt))
+
+            try #require(manager.saveCreatedFile(file, attempt: attempt, edit: (ocId: "edited-item", digest: "digest")))
+
+            #expect(manager.pendingCreateUpload(itemIdentifier: "edited-item") == nil)
         }
 
         @Test(arguments: [false, true], [false, true])
@@ -295,7 +387,8 @@ extension DatabaseTestSuites {
             try #require(manager.recordPendingCreateUpload(attempt))
             try manager.breakTableForTesting(ItemMetadataRecord.databaseTableName)
 
-            let file = DatabaseTestSuites.makeFile(ocId: "file-id", fileName: "file.txt")
+            var file = DatabaseTestSuites.makeFile(ocId: "file-id", fileName: "file.txt")
+            file.etag = "etag"
             #expect(!manager.saveCreatedFile(file, attempt: attempt))
             #expect(manager.pendingCreateUpload(itemIdentifier: attempt.itemIdentifier)?.attemptIdentifier == attempt.attemptIdentifier)
         }

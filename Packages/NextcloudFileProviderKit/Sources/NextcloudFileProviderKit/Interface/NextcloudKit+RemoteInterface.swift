@@ -250,7 +250,7 @@ extension NextcloudKit: RemoteInterface {
         // A chunk PUT can return 412 before the destination is checked by the final MOVE.
         var assembling = false
         do {
-            let (account, file) = try await uploadChunkAsync(
+            let (ncKitAccount, file) = try await uploadChunkAsync(
                 directory: directory,
                 fileChunksOutputDirectory: fileChunksOutputDirectory,
                 fileName: fileName,
@@ -283,7 +283,17 @@ extension NextcloudKit: RemoteInterface {
                 assembling: { assembling = true }
             )
 
-            return (account, file, chunksOutputDirectoryUrl, nil)
+            // The answer to the assembly only repeats the local size, and chunks sent earlier are only taken to be there still.
+            if !remainingChunks.isEmpty, let file {
+                let stored = await enumerate(remotePath: remotePath, depth: .target, showHiddenFiles: true, account: account, options: .init(timeout: 60), taskHandler: taskHandler).files.first
+                let sentSize = try? fm.attributesOfItem(atPath: localPath)[.size] as? Int64
+                if let stored, stored.etag == file.etag, stored.size != sentSize {
+                    logger.error("The server assembled a file of another size than the one which was sent.")
+                    return (ncKitAccount, nil, chunksOutputDirectoryUrl, .other(.invalidResponseError))
+                }
+            }
+
+            return (ncKitAccount, file, chunksOutputDirectoryUrl, nil)
         } catch is CancellationError {
             return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, .other(NKError(error: URLError(.cancelled))))
         } catch let thrown as NKError {
@@ -332,6 +342,11 @@ extension NextcloudKit: RemoteInterface {
         } catch {
             return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, .other(.urlError))
         }
+    }
+
+    public func isUploadFolderGone(_ remoteChunkStoreFolderName: String, of account: Account) async -> Bool {
+        let folder = "\(account.serverUrl)/remote.php/dav/uploads/\(account.id)/\(remoteChunkStoreFolderName)"
+        return await enumerate(remotePath: folder, depth: .target, account: account, options: .init(timeout: 60)).error.errorCode == 404
     }
 
     public func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {

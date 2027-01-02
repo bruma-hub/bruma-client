@@ -71,6 +71,9 @@ public protocol RemoteInterface: Sendable {
         failure: UploadFailure?
     )
 
+    /// Whether the server says that it no longer has the folder of an upload in chunks.
+    func isUploadFolderGone(_ remoteChunkStoreFolderName: String, of account: Account) async -> Bool
+
     func removeLocalChunks(remoteChunkStoreFolderName: String) throws
 
     /// Remove one chunk which the server has confirmed. A failure leaves it to the removal of its folder.
@@ -226,6 +229,8 @@ extension RemoteInterface {
 }
 
 public extension RemoteInterface {
+    func isUploadFolderGone(_: String, of _: Account) async -> Bool { false }
+
     /// Callers share one capabilities request per account.
     /// Cancelling a caller stops its wait. The request continues only while other callers still need it.
     func currentCapabilities(

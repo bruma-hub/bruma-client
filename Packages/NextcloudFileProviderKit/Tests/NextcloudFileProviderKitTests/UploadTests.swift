@@ -487,6 +487,19 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(move.request.value(forHTTPHeaderField: "OC-Total-Length"), String(data.count))
         move.respond(status: 201, headers: ["OC-FileID": "assembled-id", "OC-ETag": "assembled-etag"])
 
+        // A resumed upload is read back, because that answer does not say how large the file became.
+        let readBack = try await nextUploadRequest(from: requests, method: "PROPFIND", name: "file.txt")
+        let stored = """
+        <d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+          <d:response><d:href>\(destination.path)</d:href><d:propstat>
+            <d:prop><oc:id>assembled-id</oc:id><d:getetag>"assembled-etag"</d:getetag><oc:size>\(data.count)</oc:size>
+            <d:getcontentlength>\(data.count)</d:getcontentlength><d:resourcetype/></d:prop>
+            <d:status>HTTP/1.1 200 OK</d:status>
+          </d:propstat></d:response>
+        </d:multistatus>
+        """
+        readBack.respond(status: 207, headers: ["Content-Type": "application/xml"], body: Data(stored.utf8))
+
         let retried = try await testTaskValue(of: retry)
         XCTAssertNil(retried.failure)
         XCTAssertEqual(retried.ocId, "assembled-id")

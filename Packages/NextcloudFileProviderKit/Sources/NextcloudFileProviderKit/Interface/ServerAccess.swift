@@ -359,6 +359,11 @@ final class ServerAccess: RemoteInterface {
 
     func setDelegate(_ delegate: NextcloudKitDelegate) { server.setDelegate(delegate) }
 
+    func isUploadFolderGone(_ remoteChunkStoreFolderName: String, of account: Account) async -> Bool {
+        guard !isClosed else { return false }
+        return await server.isUploadFolderGone(remoteChunkStoreFolderName, of: account)
+    }
+
     func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {
         server.removeLocalChunk(remoteChunkStoreFolderName: remoteChunkStoreFolderName, fileName: fileName)
     }

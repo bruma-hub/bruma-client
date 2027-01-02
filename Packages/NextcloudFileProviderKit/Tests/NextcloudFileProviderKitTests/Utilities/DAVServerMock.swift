@@ -165,6 +165,18 @@ final class DAVServerMock: Sendable {
     /// The folders of uploads in chunks that were not put together.
     var chunkFolders: [String] { state.withLockUnchecked { Array($0.uploads.keys) } }
 
+    /// As the server does with folders which nothing was added to for a day.
+    func dropChunkFolders() { state.withLockUnchecked { $0.uploads = [:] } }
+
+    /// One chunk is gone from every folder, which a server without a check of the total would put together all the same.
+    func dropChunk(_ name: String) {
+        state.withLockUnchecked { state in
+            for folder in state.uploads.keys {
+                state.uploads[folder]?[name] = nil
+            }
+        }
+    }
+
     /// Entries by path below the files root, whose own path is empty.
     subscript(path: String) -> Entry? {
         get { state.withLockUnchecked { $0.entries[path] } }
@@ -403,9 +415,17 @@ final class DAVServerMock: Sendable {
     private func answerUpload(_ request: Request, in uploads: inout [String: [String: Data]]) -> Reply {
         let parts = request.path.split(separator: "/").map(String.init)
         switch request.method {
+            case "MKCOL" where uploads[parts[parts.count - 1]] != nil:
+                return Self.davError(405, "MethodNotAllowed")
             case "MKCOL":
                 uploads[parts[parts.count - 1]] = [:]
                 return Reply(status: 201)
+            case "PROPFIND" where uploads[parts[parts.count - 1]] != nil:
+                let listing = """
+                <?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>\(request.path)/</d:href><d:propstat>\
+                <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>
+                """
+                return Reply(status: 207, headers: ["Content-Type": "application/xml; charset=utf-8"], body: Data(listing.utf8))
             case "PUT":
                 uploads[parts[parts.count - 2]]?[parts[parts.count - 1]] = request.body
                 return Reply(status: 201)

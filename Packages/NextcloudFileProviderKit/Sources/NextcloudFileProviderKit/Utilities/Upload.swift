@@ -554,9 +554,17 @@ private func performUpload(
     )
 
     // An empty list would start the upload from scratch and overwrite the recorded chunks; the identifier stays bound, so the next attempt resumes.
-    guard let remainingChunks = dbManager.remoteFileChunks(uploadId: chunkUploadId) else {
+    guard var remainingChunks = dbManager.remoteFileChunks(uploadId: chunkUploadId) else {
         uploadLogger.error("Could not read the recorded chunks of the upload. The upload is retried later.", [.name: chunkUploadId])
         return (nil, nil, nil, nil, .other(.metadataDatabaseUnreadable), nil)
+    }
+
+    // The server deletes an abandoned folder, and with it the chunks which are not recorded as left to send.
+    if !remainingChunks.isEmpty, await remoteInterface.isUploadFolderGone(chunkUploadId, of: account) {
+        guard dbManager.removeRemoteFileChunks(uploadId: chunkUploadId) else {
+            return (nil, nil, nil, nil, .other(.metadataDatabaseWriteFailed), nil)
+        }
+        remainingChunks = []
     }
 
     if creatingNewFile,
@@ -581,6 +589,7 @@ private func performUpload(
     } else {
         chunkOptions = options
     }
+    let isResuming = !remainingChunks.isEmpty
     // Recorded before the chunks are cut, so that the startup cleanup finds them.
     dbManager.recordPendingChunkUploadCleanup(uploadId: chunkUploadId)
 
@@ -609,7 +618,7 @@ private func performUpload(
             uploadLogger.info("\(localFilePath) chunked upload starting...")
 
             // Do not add chunks to database if we have done this already
-            guard remainingChunks.isEmpty else { return }
+            guard !isResuming else { return }
 
             if !dbManager.addRemoteFileChunks(chunks) {
                 uploadLogger.error("Could not write chunks to db, won't be able to resume upload if transfer stops.")

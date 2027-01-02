@@ -102,6 +102,11 @@ struct RateLimitedRemote: RemoteInterface {
         return result
     }
 
+    func isUploadFolderGone(_ remoteChunkStoreFolderName: String, of account: Account) async -> Bool {
+        guard !isWaiting(account) else { return false }
+        return await server.isUploadFolderGone(remoteChunkStoreFolderName, of: account)
+    }
+
     func removeLocalChunks(remoteChunkStoreFolderName: String) throws {
         try server.removeLocalChunks(remoteChunkStoreFolderName: remoteChunkStoreFolderName)
     }

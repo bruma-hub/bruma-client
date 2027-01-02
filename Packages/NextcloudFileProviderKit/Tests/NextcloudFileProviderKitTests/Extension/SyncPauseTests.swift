@@ -154,6 +154,41 @@ struct SyncPauseTests {
 
     @Test(arguments: [Offer(contents: mine), Offer(isNew: true, contents: mine)])
     fileprivate func pausingAChunkedUploadKeepsItsChunks(offer: Offer) async throws {
+        let paused = try await pausedInTheSecondChunk(of: offer)
+        defer { paused.finish() }
+
+        paused.provider.setSyncPaused(false)
+
+        #expect(try await paused.offer(offer) == nil)
+        #expect(paused.server[offer.path]?.contents == offer.contents)
+    }
+
+    @Test(arguments: [Offer(contents: mine), Offer(isNew: true, contents: mine)])
+    fileprivate func aPausedUploadStartsOverWhenTheServerDroppedItsChunks(offer: Offer) async throws {
+        let paused = try await pausedInTheSecondChunk(of: offer)
+        defer { paused.finish() }
+        paused.server.dropChunkFolders()
+
+        paused.provider.setSyncPaused(false)
+
+        #expect(try await paused.offer(offer) == nil)
+        #expect(paused.server[offer.path]?.contents == offer.contents)
+    }
+
+    /// The answer to the assembly does not say how large the file became.
+    @Test(arguments: [Offer(contents: mine), Offer(isNew: true, contents: mine)])
+    fileprivate func aFileAssembledWithoutAChunkIsNotTakenForUploaded(offer: Offer) async throws {
+        let paused = try await pausedInTheSecondChunk(of: offer)
+        defer { paused.finish() }
+        paused.server.dropChunk("1")
+
+        paused.provider.setSyncPaused(false)
+
+        #expect(try await paused.offer(offer) != nil)
+    }
+
+    /// Stopped while the second of three chunks is on its way.
+    private func pausedInTheSecondChunk(of offer: Offer) async throws -> Paused {
         let paused = try await Paused(chunkSize: 10)
         defer { paused.finish() }
         paused.server.answer { $0.method == "PUT" && $0.path.hasSuffix("/2") ? .unanswered : nil }
@@ -170,10 +205,7 @@ struct SyncPauseTests {
 
         paused.server.run(beforeAnswer: nil)
         paused.server.answer(with: nil)
-        paused.provider.setSyncPaused(false)
-
-        #expect(try await paused.offer(offer) == nil)
-        #expect(paused.server[offer.path]?.contents == offer.contents)
+        return paused
     }
 
     /// The server has all of it, so its answer decides.
@@ -269,7 +301,7 @@ struct SyncPauseTests {
     @Test func aCallStoppedByAPauseEndsAsHeldAfterTheResume() async throws {
         let paused = try await Paused()
         defer { paused.finish() }
-        paused.server.answer { $0.method == "PUT" || $0.method == "GET" ? .unanswered : nil }
+        paused.server.answer { $0.method == "PUT" ? .unanswered : nil }
         let puts = paused.requests { $0.method == "PUT" }
         let upload = Task { try await paused.offer(Offer()) }
         _ = try await nextTestValue(from: puts)
@@ -279,15 +311,19 @@ struct SyncPauseTests {
 
         #expect(try await isUnreachable(upload.value))
 
-        let gets = paused.requests { $0.method == "GET" && $0.path.hasSuffix(reportPath) }
-        let download = Task { await paused.fixture.download(reportID) }
+        // Of another domain: a file whose edit waits is not downloaded.
+        let other = try await Paused()
+        defer { other.finish() }
+        other.server.answer { $0.method == "GET" ? .unanswered : nil }
+        let gets = other.requests { $0.method == "GET" && $0.path.hasSuffix(reportPath) }
+        let download = Task { await other.fixture.download(reportID) }
         _ = try await nextTestValue(from: gets)
 
-        paused.provider.setSyncPaused(true)
-        paused.provider.setSyncPaused(false)
+        other.provider.setSyncPaused(true)
+        other.provider.setSyncPaused(false)
 
         #expect(await isUnreachable(download.value))
-        #expect(try paused.failures().filter { $0.operation == .fetch }.isEmpty)
+        #expect(try other.failures().filter { $0.operation == .fetch }.isEmpty)
     }
 
     /// The other account of the same process, which the app has not reached yet.
@@ -417,6 +453,8 @@ struct SyncPauseTests {
     @Test func anAccountAlreadySetUpIsConfirmedWithoutTheServer() async throws {
         let paused = try await Paused()
         defer { paused.finish() }
+        // The fixture hands the account over without saving it, and a setup is compared with the saved one.
+        paused.provider.config.saveAccount(paused.server.account)
         paused.provider.setSyncPaused(true)
         paused.server.forgetRequests()
 

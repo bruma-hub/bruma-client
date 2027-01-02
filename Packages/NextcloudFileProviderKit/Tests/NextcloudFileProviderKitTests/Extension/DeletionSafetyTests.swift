@@ -1470,6 +1470,8 @@ extension BlockSyncTests {
     func whatTakesThePlaceOfAnIgnoredServerFileIsUploaded(removal: Leaving) async throws {
         var fixture = UnknownItemFixture(offersTrash: true)
         defer { fixture.finish() }
+        // Without its trash listed, the mock cannot answer for what is moved there.
+        fixture.server.setListsTrash()
         // The user adds the pattern after the file is synchronized.
         try await fixture.browse()
         fixture.ignore("*.txt")
@@ -1596,7 +1598,7 @@ extension BlockSyncTests {
         #expect(await fixture.delete(version: "v1").code == .deletionRejected)
         #expect(await fixture.delete(version: "v1").error == nil)
         fixture.server["Folder/Report.txt"] = .init(number: 45, etag: "t", contents: Data("theirs".utf8))
-        try await fixture.list("Folder")
+        try await fixture.list("/Folder")
 
         fixture = try UnknownItemFixture(restarting: fixture)
         #expect(try await fixture.createFile("Report.txt", contents: Data("local".utf8), in: folder).code == .excludedFromSync)

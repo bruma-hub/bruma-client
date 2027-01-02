@@ -44,6 +44,14 @@ extension FilesDatabaseManager {
         } ?? false
     }
 
+    /// Forget the chunks recorded for an upload. Returns `false` when the removal failed.
+    func removeRemoteFileChunks(uploadId: String) -> Bool {
+        database.write("Could not remove recorded upload chunks.", [.name: uploadId]) { db in
+            try RemoteFileChunkRecord.filter(RemoteFileChunkRecord.Columns.remoteChunkStoreFolderName == uploadId).deleteAll(db)
+            return true
+        } ?? false
+    }
+
     /// The uploads in chunks that were begun for an item.
     func chunkUploadIdentifiers(ofItem identifier: String) -> Set<String> {
         let prefix = chunkUploadIdentifierPrefix(forItemWithIdentifier: identifier)

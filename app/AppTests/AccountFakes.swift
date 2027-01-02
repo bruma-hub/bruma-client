@@ -415,6 +415,11 @@ final class FakeServers: Sendable {
         var checkFailure: ServerError?
         /// The answer to requests for the user alone.
         var userFailure: ServerError?
+        /// Thrown by the question for the version.
+        var versionFailure: ServerError?
+        var versionChecks = 0
+        var isVersionSaid = true
+        var termsState = TermsState.signed
         var whileChecking: (@Sendable () async -> Void)?
         var checks = 0
         var revoked: [String] = []
@@ -465,6 +470,19 @@ final class FakeServers: Sendable {
             if let failure { throw failure }
             await servers.state.withLock { $0.afterReading }?()
             return user
+        }
+
+        func requireSupportedVersion() async throws(ServerError) -> Bool {
+            let (isSaid, failure) = servers.state.withLock {
+                $0.versionChecks += 1
+                return ($0.isVersionSaid, $0.versionFailure)
+            }
+            if let failure { throw failure }
+            return isSaid
+        }
+
+        func termsState() async throws(ServerError) -> TermsState {
+            servers.state.withLock { $0.termsState }
         }
 
         func rootFolder(userID _: String) async throws(ServerError) -> RootFolder {
@@ -749,6 +767,15 @@ final class SavedDeletionWarning: Sendable {
     private(set) var syncPauses: [Bool] = []
     /// A pause or resume is not answered.
     var refusesToPause = false
+
+    /// Why the engine was told to send nothing, in order; nil lets it go on.
+    private(set) var serverHolds: [String?] = []
+
+    func setServerHold(_ reason: String?) async throws {
+        guard isLinked else { throw EngineError.notConnected }
+        if let reason { journal.note("hold \(reason)") }
+        serverHolds.append(reason)
+    }
 
     /// As when the extension ended while nothing was listening.
     func loseLink() { isLinked = false }

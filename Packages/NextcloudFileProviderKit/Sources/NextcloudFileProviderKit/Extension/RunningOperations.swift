@@ -44,6 +44,8 @@ final class RunningOperations: Sendable {
         state.withLock { $0.isHeld = false }
     }
 
+    var isHolding: Bool { state.withLockUnchecked { $0.isHeld } }
+
     /// Whether a pause stopped this call, also if it was released since.
     func wasHeld(_ operation: SyncOperation) -> Bool {
         state.withLockUnchecked { $0.calls.contains { $0.operation.offer == operation.offer && $0.isHeld } }

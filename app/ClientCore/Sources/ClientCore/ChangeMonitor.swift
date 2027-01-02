@@ -132,7 +132,7 @@ public actor ChangeMonitor {
             guard error != .cancelled, !Task.isCancelled else { return }
             isRefused = error == .unauthorized
             isForbidden = error == .unexpectedResponse(403)
-            throttlePause = error.throttlePause
+            throttlePause = error.throttlePause ?? error.holdPause
             if isRefused || throttlePause != nil {
                 isPauseDue = true
                 nap?.cancel()

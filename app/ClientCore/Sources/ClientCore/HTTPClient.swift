@@ -14,6 +14,10 @@ public enum ServerError: Error, Equatable {
     case throttled(retryAfter: Duration?)
     case insecureRedirect
     case cancelled
+    /// New terms of service wait to be accepted in the browser.
+    case termsRequired
+    /// With the major version of the server, which is older than Bruma syncs with.
+    case unsupportedVersion(Int)
 
     init(transport error: any Error) {
         let isCancellation = error is CancellationError || (error as? URLError)?.code == .cancelled
@@ -36,6 +40,24 @@ public enum ServerError: Error, Equatable {
         }
     }
 
+    /// What the engine is told while nothing is to be sent to the server; nil for any other error.
+    public var holdReason: String? {
+        switch self {
+            case .termsRequired: "terms"
+            case .unsupportedVersion: "unsupportedVersion"
+            default: nil
+        }
+    }
+
+    /// How long until the next check of a server that cannot be synced with; nil after any other error.
+    var holdPause: Duration? {
+        switch self {
+            case .termsRequired: .seconds(60)
+            case .unsupportedVersion: .seconds(300)
+            default: nil
+        }
+    }
+
     /// How long to leave alone a server that limits attempts; nil after any other error.
     public var throttlePause: Duration? {
         guard case let .throttled(retryAfter) = self else { return nil }
@@ -54,6 +76,8 @@ extension ServerError: LocalizedError {
             case .throttled: "server is limiting attempts"
             case .insecureRedirect: "insecure redirect"
             case .cancelled: "check cancelled"
+            case .termsRequired: "terms of service not accepted"
+            case let .unsupportedVersion(version): "unsupported server version \(version)"
         }
     }
 }
@@ -63,6 +87,8 @@ extension HTTPClient {
         let (body, response) = try await send(request)
         // A proxy or portal can answer 401 itself, which says nothing about the password.
         if response.statusCode == 401, Self.isForeign(body) { throw .unavailable }
+        // The exception the server names, which tells it from a missing permission.
+        if response.statusCode == 403, body.range(of: Data("TermsNotSignedException".utf8)) != nil { throw .termsRequired }
         guard 200 ..< 300 ~= response.statusCode else { throw ServerError(response: response) }
         return (body, response.statusCode)
     }

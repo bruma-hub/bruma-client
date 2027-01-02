@@ -35,6 +35,10 @@ public struct LoginFlow: Sendable {
         self.sleep = sleep
     }
 
+    func requireSupportedVersion(of server: URL) async throws(ServerError) {
+        try await http.requireSupportedVersion(of: server)
+    }
+
     public func start(server: URL) async throws(ServerError) -> LoginSession {
         var request = URLRequest(url: server.appending(path: "index.php/login/v2"))
         request.httpMethod = "POST"

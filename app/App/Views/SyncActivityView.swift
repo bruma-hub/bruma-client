@@ -195,6 +195,10 @@ struct LiveSyncActivity: View {
             case .signIn:
                 request.ask(toSignIn: row.account)
                 AppPresence.live.show(leaving: leavePanel) { openWindow(id: "add-account") }
+            case .reviewTerms:
+                guard let session = model.sessions.first(where: { $0.id == row.account }) else { return }
+                leavePanel()
+                session.openInBrowser()
             case .reportProblem:
                 report.ask(about: row)
                 AppPresence.live.show(leaving: leavePanel) { openWindow(id: "report") }

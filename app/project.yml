@@ -92,7 +92,6 @@ targets:
           NSExtensionFileProviderDocumentGroup: $(CLIENT_APP_GROUP)
           NSExtensionFileProviderSupportsEnumeration: true
           NSExtensionFileProviderSupportsFailingUploadOnConflict: true
-          NSExtensionFileProviderAllowsContextualMenuDownloadEntry: false
           NSExtensionFileProviderAllowsUserControlledEviction: false
           # Finder asks before it does anything. The engine puts the limit and the file counts in the folders' userInfo.
           # Several items get no number: macOS counts only the items a rule matches, which may not be all that goes.

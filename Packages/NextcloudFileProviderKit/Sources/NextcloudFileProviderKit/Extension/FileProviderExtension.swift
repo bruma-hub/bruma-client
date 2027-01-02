@@ -99,6 +99,14 @@ import OSLog
     ///
     var blockSyncObservation: NSKeyValueObservation?
 
+    /// See ``setServerHold(_:)``.
+    let serverHoldState = OSAllocatedUnfairLock(initialState: (reason: ServerHoldReason?.none, termsCheck: Task<Void, Never>?.none))
+    /// Keeps one change of the hold or the pause, and what follows from it, apart from the next.
+    let holdChanges = NSRecursiveLock()
+    let termsQuestion = TermsQuestion()
+    /// How the time between two looks at unaccepted terms passes. Tests end it themselves.
+    var waitBeforeTermsCheck: @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(60)) }
+
     // MARK: XPC
 
     ///
@@ -124,9 +132,9 @@ import OSLog
     ///
     let ncKit: NextcloudKit
     /// For every request to the server. ``ncKit`` itself only keeps the sessions.
-    var remote: RateLimitedRemote { RateLimitedRemote(ncKit, limit: rateLimit, requests: runningRequests) }
+    var remote: RateLimitedRemote { RateLimitedRemote(ncKit, limit: rateLimit, requests: runningRequests, gate: serverGate) }
     let runningRequests = RunningRequests()
-    private let rateLimit: RateLimit
+    let rateLimit: RateLimit
     let databaseDirectory: URL?
     /// Why the database cannot be used. It is kept in memory only, because the files tell it again.
     let databaseFault = OSAllocatedUnfairLock<DatabaseFault?>(initialState: nil)
@@ -338,6 +346,7 @@ import OSLog
         super.init()
         observeBlockSync()
         observeFailures()
+        setServerHold(config.serverHold.flatMap(ServerHoldReason.init))
         restoreSession()
     }
 
@@ -350,6 +359,7 @@ import OSLog
         connectionsLock.withLock { connections }.forEach { $0.invalidate() }
         createUploadJournalCleanup.invalidate()
         repeatedRequests.endAll()
+        serverHoldState.withLock { $0.termsCheck?.cancel() }
         blockSyncObservation?.invalidate()
         blockSyncObservation = nil
         failureLog.stopObserving()
@@ -1527,6 +1537,9 @@ import OSLog
             return false
         }
 
+        // It belongs to the account, whose successor is to be set up and asked about anew.
+        setServerHold(nil)
+
         guard erasingSession else {
             return keychain.deletePassword()
         }
@@ -1674,11 +1687,12 @@ import OSLog
         let sessionKey = makeDAVValidationSession(ncKit, account, request.userAgent)
         defer { ncKit.removeDAVValidationSession(sessionKey) }
 
-        // During the wait of a server that limits requests, as if it could not be reached, so that the setup is tried again. The same while paused, except for what is already set up, which needs no server to be confirmed.
+        // During the wait of a server that limits requests, as if it could not be reached, so that the setup is tried again. The same while paused. What is already set up needs no server to be confirmed while nothing is to be sent.
         var authAttemptState = AuthenticationAttemptResultState.connectionError
-        if blockSync {
-            if setupLock.withLock({ account == ncAccount && dbManager != nil }) { authAttemptState = .success }
-        } else if !remote.isWaiting(account) {
+        if blockSync, setupLock.withLock({ account == ncAccount && dbManager != nil }) {
+            authAttemptState = .success
+        } else if config.blockSync != true, !remote.isWaiting(account) {
+            // A hold for the server never refuses an account, without which its terms cannot be asked about.
             authAttemptState = await ncKit.tryAuthenticationAttempt(
                 account: account,
                 sessionKey: sessionKey,

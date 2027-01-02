@@ -79,6 +79,14 @@
 - (void)setSyncPaused:(BOOL)paused completionHandler:(void (NS_SWIFT_SENDABLE ^)(void))completionHandler;
 
 /**
+ * @brief Send nothing to the server of this domain until told otherwise, and save that for the next launch.
+ *
+ * "terms" while new terms of service wait to be accepted, "unsupportedVersion" while the server's version is not supported, nil to go on. Terms are also noticed by the extension, which reports them and looks again by itself: nil ends their hold only after the server itself says that they are accepted.
+ * Held like a pause: running transfers are stopped, what macOS asks for is repeated later, and no question is asked.
+ */
+- (void)setServerHold:(NSString *)reason completionHandler:(void (NS_SWIFT_SENDABLE ^)(void))completionHandler NS_SWIFT_NAME(setServerHold(_:completionHandler:));
+
+/**
  * @brief Set the patterns of the files that are not uploaded, and save them for the next launch.
  */
 - (void)setIgnoreList:(NSArray<NSString *> *)ignoreList;

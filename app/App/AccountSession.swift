@@ -9,6 +9,8 @@ import OSLog
 
 protocol AccountServer: Sendable {
     func currentUser() async throws(ServerError) -> ServerUser
+    func requireSupportedVersion() async throws(ServerError) -> Bool
+    func termsState() async throws(ServerError) -> TermsState
     func rootFolder(userID: String) async throws(ServerError) -> RootFolder
     func revokePassword() async throws(ServerError)
     func isWipeOrdered() async throws(ServerError) -> Bool
@@ -152,6 +154,18 @@ struct AccountServices {
     private var checkedItems: Set<String> = []
     private var lastItemCheck = 0
     private var serverError: ServerError?
+    /// Why nothing is to be sent, as the last check that could tell said it; nil before one did.
+    private var holdVerdict: String??
+    /// The verdict the engine of this connection has.
+    private var sentHold: String??
+    /// Nil and in the past mean that it is asked with the next check.
+    private var nextVersionCheck: Date?
+    private var nextTermsCheck: Date?
+    /// Only once it named a supported version may the engine be released.
+    private var isVersionKnown = false
+    private var unsupported: ServerError?
+    private var unnamedSince: Date?
+    private var areTermsOpen = false
     /// The server answered a check since the session started.
     private var hasServerAnswered = false
     /// macOS knows about the last change that was noticed on the server.
@@ -163,6 +177,9 @@ struct AccountServices {
     private static let mostSeparateShareNotices = 3
     private static let looksForItem = 5
     private static let checkInterval = Duration.seconds(15)
+    private static let versionInterval: TimeInterval = 900
+    /// As long as between two checks of a server that cannot be synced with.
+    private static let termsInterval: TimeInterval = 60
     private static let slowInterval = Duration.seconds(60)
     private static let failuresBeforeSlowing = 3
     private static let checksBetweenSaves = 4
@@ -579,12 +596,15 @@ struct AccountServices {
             // One of an earlier build does not answer it, and must get its account all the same unless it has to hold.
             if mustBePaused { throw error }
         }
+        await sendHold(to: engine)
         try await sendAccount(to: engine)
         // The engine sets an account up only with its database.
         databaseProblem = nil
         isConnected = true
         // Resumed while the account was being set up, which nothing else would send before the first pause of the loop.
         if isPauseDue { try? await sendPause(to: engine) }
+        // The check for changes can have answered while the account was set up.
+        await sendHold(to: engine)
         await readFailures()
         await readDatabaseLosses(engine)
         try Task.checkCancellation()
@@ -595,6 +615,7 @@ struct AccountServices {
 
     private func connectionLost() {
         isConnected = false
+        sentHold = nil
         engineStatus.connectionLost()
         keepsEverything = nil
         // A restarted engine takes another request.
@@ -785,6 +806,17 @@ struct AccountServices {
         if isMonitoringHeld { restartMonitoring() }
     }
 
+    /// The engine keeps what it was told, so nothing is sent before the server was asked.
+    private func sendHold(to engine: any EngineLink) async {
+        guard let verdict = holdVerdict, sentHold != .some(verdict) else { return }
+        do {
+            try await engine.setServerHold(verdict)
+            sentHold = .some(verdict)
+        } catch {
+            logger.error("Syncing was not held or released: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
     private func sendPause(to engine: any EngineLink) async throws {
         let paused = mustBePaused
         try await engine.setSyncPaused(paused)
@@ -860,6 +892,9 @@ struct AccountServices {
         monitoringRun += 1
         let run = monitoringRun
         serverError = nil
+        nextVersionCheck = nil
+        nextTermsCheck = nil
+        unnamedSince = nil
         hasServerAnswered = false
         areChangesSignalled = false
         let (reads, pendingReads) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
@@ -936,12 +971,70 @@ struct AccountServices {
         }
         guard run == monitoringRun else { throw .cancelled }
         guard let password else { throw .unauthorized }
-        let root = try await services.server(account.server, account.loginName, password).rootFolder(userID: account.userID)
+        let server = services.server(account.server, account.loginName, password)
+        try await requireSupportedVersion(of: server)
+        let root: RootFolder
+        do throws(ServerError) {
+            root = try await server.rootFolder(userID: account.userID)
+        } catch {
+            if error == .unexpectedResponse(403) { try await requireSignedTerms(of: server, isRefused: true) }
+            throw error
+        }
+        try await requireSignedTerms(of: server, isRefused: false)
         if run == monitoringRun {
             if let storage = root.storage { self.storage = storage }
             rootETagRead = root.etag
         }
         return root.etag
+    }
+
+    /// Also after the server was updated or taken back. An answer which says nothing changes nothing.
+    private func requireSupportedVersion(of server: any AccountServer) async throws(ServerError) {
+        if let next = nextVersionCheck, services.now() < next { return }
+        let isNamed: Bool
+        do throws(ServerError) {
+            isNamed = try await server.requireSupportedVersion()
+        } catch {
+            if case .unsupportedVersion = error {
+                unsupported = error
+                nextVersionCheck = nil
+            }
+            throw error
+        }
+        if isNamed {
+            unsupported = nil
+            isVersionKnown = true
+            unnamedSince = nil
+        } else if let unsupported {
+            throw unsupported
+        } else {
+            // A server which goes on naming none must not keep an engine held for good.
+            let since = unnamedSince ?? services.now()
+            unnamedSince = since
+            if services.now().timeIntervalSince(since) >= Self.versionInterval { isVersionKnown = true }
+        }
+        nextVersionCheck = services.now().addingTimeInterval(isNamed ? Self.versionInterval : Self.termsInterval)
+    }
+
+    /// Asked every time while they are open.
+    private func requireSignedTerms(of server: any AccountServer, isRefused: Bool) async throws(ServerError) {
+        if !isRefused, !areTermsOpen, let next = nextTermsCheck, services.now() < next { return }
+        switch try await server.termsState() {
+            case .open: areTermsOpen = true
+            case .signed: areTermsOpen = false
+            case .unknown: break
+        }
+        nextTermsCheck = services.now().addingTimeInterval(Self.termsInterval)
+        if areTermsOpen { throw .termsRequired }
+    }
+
+    /// The extension found this before a check did.
+    func engineHeld(reason: String) {
+        guard reason == ServerError.termsRequired.holdReason else { return }
+        areTermsOpen = true
+        holdVerdict = .some(reason)
+        sentHold = .some(reason)
+        Task { await monitor?.poke() }
     }
 
     private func signalChanges(in run: Int) async -> Bool {
@@ -968,6 +1061,12 @@ struct AccountServices {
         if isScheduled || isBack || error != nil { pendingActions.serverAnswered(error) }
         pendingReads?.yield()
         if let pause = error?.throttlePause { await pushListener?.pause(for: pause) }
+        // Any other failure says nothing new about it. Before the items are tried again below.
+        if (error == nil && isVersionKnown && unsupported == nil) || error?.holdReason != nil {
+            if error == .termsRequired { areTermsOpen = true }
+            holdVerdict = .some(error?.holdReason)
+            if isConnected, let engine { await sendHold(to: engine) }
+        }
         guard run == monitoringRun else { return }
         guard error == nil else {
             if let error, Self.isRefusal(error) {

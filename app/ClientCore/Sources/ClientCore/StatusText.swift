@@ -107,6 +107,10 @@ public enum StatusText {
                 Look(title: "Account Not Syncing", menuBarSymbol: "exclamationmark.triangle", rowSymbol: warning, tint: .yellow)
             case .needsAttention:
                 Look(title: "Needs Attention", menuBarSymbol: "exclamationmark.triangle", rowSymbol: warning, tint: .yellow)
+            case .termsRequired:
+                Look(title: "Terms of Service", menuBarSymbol: "exclamationmark.triangle", rowSymbol: warning, tint: .yellow)
+            case .serverUnsupported:
+                Look(title: "Server Not Supported", menuBarSymbol: "exclamationmark.triangle", rowSymbol: warning, tint: .yellow)
             case .storageFull:
                 Look(title: "Server Storage Is Full", menuBarSymbol: "externaldrive.badge.exclamationmark", rowSymbol: warning, tint: .yellow)
             case let .notSynced(count):
@@ -206,6 +210,11 @@ public enum StatusText {
                 return "\(count.grouped) \(count == 1 ? "file" : "files") waiting"
             case .serverUnavailable:
                 return context.server.map { "\($0) is not responding" }
+            case .termsRequired:
+                return context.server.map { "Accept the new terms of \($0) to go on syncing." } ?? "Accept the new terms to go on syncing."
+            case let .serverUnsupported(version):
+                let needs = "Bruma needs Nextcloud \(ServerVersion.oldestSupported) or later."
+                return context.server.map { "\($0) runs Nextcloud \(version). \(needs)" } ?? needs
             case .serverThrottling:
                 return context.server.map { "\($0) asks to wait. Bruma will try again." } ?? "Bruma will try again."
             case .offline:

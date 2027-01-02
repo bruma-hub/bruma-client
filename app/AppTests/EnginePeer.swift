@@ -114,6 +114,7 @@ final class EnginePeer: NSObject, NSXPCListenerDelegate, EngineService, ClientCo
     func forgetSession(completionHandler: ((Bool) -> Void)?) { completionHandler?(true) }
     func setDeletionWarningLimit(_ limit: Int) { state.withLock { $0.deletionWarningLimits.append(limit) } }
     func setSyncPaused(_: Bool, completionHandler: (@Sendable () -> Void)?) { completionHandler?() }
+    func setServerHold(_: String?, completionHandler: (@Sendable () -> Void)?) { completionHandler?() }
     func setIgnoreList(_ patterns: [String]) { state.withLock { $0.ignoreLists.append(patterns) } }
     func getOpenFailures(completionHandler: (@Sendable (OpenFailureList?, (any Error)?) -> Void)?) {
         let failures = state.withLock { $0.failures }

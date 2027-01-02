@@ -602,6 +602,7 @@ struct EngineConnectionTests {
             func engineReported(status _: String, domain _: String) {}
             func engineExcluded(path _: String, name _: String, reason _: String, domain _: String) {}
             func engineFailuresChanged(domain: String) { changed.append(domain) }
+            func engineHeld(reason _: String, domain _: String) {}
             func openInBrowser(fileID _: String, domain _: String) {}
             func copyLink(fileID _: String, domain _: String) {}
         }
@@ -660,6 +661,7 @@ final class IgnoredEvents: EngineEvents {
     func engineReported(status _: String, domain _: String) {}
     func engineExcluded(path _: String, name _: String, reason _: String, domain _: String) {}
     func engineFailuresChanged(domain _: String) {}
+    func engineHeld(reason _: String, domain _: String) {}
     func openInBrowser(fileID _: String, domain _: String) {}
     func copyLink(fileID _: String, domain _: String) {}
 }

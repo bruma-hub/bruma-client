@@ -89,6 +89,7 @@ private struct LiveAccountsSettings: View {
                     case .signIn:
                         request.ask(toSignIn: id)
                         AppPresence.live.show { openWindow(id: "add-account") }
+                    case .reviewTerms: session(id)?.openInBrowser()
                     case .openSystemSettings: SystemSettings.openFileProviders()
                     case .openFinder: Task { await session(id)?.showInFinder() }
                     // The question is a row under Needs Attention there.

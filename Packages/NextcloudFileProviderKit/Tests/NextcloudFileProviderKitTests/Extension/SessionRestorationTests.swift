@@ -208,6 +208,46 @@ final class SessionRestorationTests: Sendable {
         )
     }
 
+    // MARK: - A hold for the server
+
+    private func release(_ provider: FileProviderExtension) async {
+        await withCheckedContinuation { continuation in
+            provider.setServerHold(nil, completionHandler: { continuation.resume() })
+        }
+    }
+
+    @Test func withoutAnAccountTheAppEndsASavedTermsHold() async {
+        makeStore(id).config.serverHold = ServerHoldReason.terms.rawValue
+        let provider = makeProvider()
+        defer { provider.invalidate() }
+        #expect(provider.serverHold == .terms)
+
+        await release(provider)
+
+        #expect(provider.serverHold == nil)
+    }
+
+    @Test(arguments: [ServerHoldReason.terms, .unsupportedVersion])
+    func aHoldDoesNotRefuseAnAccount(reason: ServerHoldReason) async throws {
+        makeStore(id).config.serverHold = reason.rawValue
+        let provider = makeProvider()
+        defer { provider.invalidate() }
+
+        #expect(try await code(reply(configure(provider, with: account))) == nil)
+    }
+
+    @Test(arguments: [ServerHoldReason.terms, .unsupportedVersion])
+    func removingTheAccountEndsTheHold(reason: ServerHoldReason) async throws {
+        let provider = makeProvider()
+        defer { provider.invalidate() }
+        _ = try await reply(configure(provider, with: account))
+        provider.setServerHold(reason)
+
+        provider.removeAccountConfig()
+
+        #expect(provider.serverHold == nil)
+    }
+
     // MARK: - Saving
 
     @Test func aSavedSessionLoadsEqualAndKeepsThePasswordInTheKeychainOnly() throws {

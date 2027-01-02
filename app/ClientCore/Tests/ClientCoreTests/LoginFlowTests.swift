@@ -14,15 +14,19 @@ actor StubHTTPClient: HTTPClient {
 
     private var responses: [Response]
     private(set) var requests: [URLRequest] = []
+    /// What status.php answers, apart from the queue and not listed among `requests`.
+    private let status: Response
 
-    init(_ responses: [Response]) {
+    init(_ responses: [Response], status: Response = .status(404)) {
         self.responses = responses
+        self.status = status
     }
 
     // The last response repeats, so that a poll can stay pending.
     func send(_ request: URLRequest) async throws(ServerError) -> (Data, HTTPURLResponse) {
-        requests.append(request)
-        let response = responses.count > 1 ? responses.removeFirst() : responses[0]
+        let isStatus = request.url?.lastPathComponent == "status.php"
+        if !isStatus { requests.append(request) }
+        let response = isStatus ? status : responses.count > 1 ? responses.removeFirst() : responses[0]
         switch response {
         case let .status(code, body):
             return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!)

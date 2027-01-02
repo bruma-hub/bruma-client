@@ -133,6 +133,17 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)reportOpenFailuresChangedForDomainIdentifier:(NSString *)domainIdentifier
     NS_SWIFT_NAME(reportOpenFailuresChanged(forDomainIdentifier:));
 
+@optional
+
+/**
+ * @brief The extension noticed by itself why nothing can be sent to the server, which is "terms" while new terms of service wait to be accepted.
+ *
+ * @param reason As in setServerHold:completionHandler:.
+ * @param domainIdentifier The file provider domain identifier for the affected account.
+ */
+- (void)reportServerHold:(NSString *)reason forDomainIdentifier:(NSString *)domainIdentifier
+    NS_SWIFT_NAME(reportServerHold(_:forDomainIdentifier:));
+
 @end
 
 NS_ASSUME_NONNULL_END

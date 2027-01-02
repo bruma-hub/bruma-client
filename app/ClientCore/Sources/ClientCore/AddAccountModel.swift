@@ -103,6 +103,7 @@ import Observation
     }
 
     private func signIn(to server: URL, in run: Int) async throws -> LoginResult {
+        try await flow.requireSupportedVersion(of: server)
         let session = try await flow.start(server: server)
         try Task.checkCancellation()
         guard run == self.run else { throw CancellationError() }
@@ -139,6 +140,9 @@ import Observation
             case ServerError.throttled: "The server is limiting sign-in attempts. Wait a few minutes, then try again."
             case ServerError.unexpectedResponse: "This does not look like a Nextcloud server. Check the address."
             case ServerError.insecureRedirect: "The server sent the sign-in to an address that is not secure."
+            case ServerError.termsRequired: "Accept the new terms of service in your browser, then try again."
+            case let ServerError.unsupportedVersion(version):
+                "This server runs Nextcloud \(version). Bruma needs Nextcloud \(ServerVersion.oldestSupported) or later."
             default: ActionMessage.text(for: error)
         }
     }

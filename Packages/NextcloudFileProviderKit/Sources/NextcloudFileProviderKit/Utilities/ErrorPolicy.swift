@@ -89,7 +89,7 @@ enum ErrorPolicy {
         if error.refusedNameReason != nil {
             return .permanent
         }
-        if error.isCouldntConnectError || error.isProxyFailure {
+        if error.isCouldntConnectError || error.isProxyFailure || error == .serverHold {
             return .transient(.serverUnreachable)
         }
         if error.isRefusedLogin {

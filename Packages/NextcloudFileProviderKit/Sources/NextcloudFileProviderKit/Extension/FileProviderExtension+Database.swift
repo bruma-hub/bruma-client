@@ -52,6 +52,8 @@ extension FileProviderExtension {
                 log: log
             )
             setDatabaseFault(nil)
+            // The hold can have come while there was no database.
+            if serverHold == .terms { withdrawPermissionQuestions(in: database) }
             database.database.health.whenDamaged { [weak self, weak database] in
                 // At once: the rest waits for what is being set up.
                 self?.runningOperations.closeAll()

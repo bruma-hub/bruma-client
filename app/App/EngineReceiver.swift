@@ -8,6 +8,8 @@ import NextcloudFileProviderXPC
     func engineReported(status: String, domain: String)
     func engineExcluded(path: String, name: String, reason: String, domain: String)
     func engineFailuresChanged(domain: String)
+    /// The extension noticed by itself why nothing can be sent.
+    func engineHeld(reason: String, domain: String)
     func openInBrowser(fileID: String, domain: String)
     func copyLink(fileID: String, domain: String)
 }
@@ -32,6 +34,10 @@ final class EngineReceiver: NSObject, AppProtocol, Sendable {
 
     func reportOpenFailuresChanged(forDomainIdentifier domain: String) {
         forward { $0.engineFailuresChanged(domain: domain) }
+    }
+
+    func reportServerHold(_ reason: String, forDomainIdentifier domain: String) {
+        forward { $0.engineHeld(reason: reason, domain: domain) }
     }
 
     // The engine's list of failures contains the item.

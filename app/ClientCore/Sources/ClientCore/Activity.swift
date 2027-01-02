@@ -20,6 +20,8 @@ public struct AccountActivity: Sendable {
     /// See `AccountStatus.isWaitingForServer`.
     public var isWaitingForServer = false
     public var isPaused = false
+    /// `.termsRequired` or `.unsupportedVersion`, while nothing is synced because of it.
+    public var serverHold: ServerError?
     public var isPasswordUnsaved = false
     public var databaseProblem: DatabaseProblem?
     public var databaseLosses: DatabaseProblem.Losses?
@@ -44,6 +46,7 @@ public enum ActivityAction: Hashable, Sendable {
     case askMacOSAgain
     case showNextQuestions
     case signIn
+    case reviewTerms
     case reportProblem
 }
 
@@ -182,6 +185,21 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             row.urgency = .notice
             row.buttons = [ActivityButton(title: "Dismiss", action: .dismissLosses)]
             rows.append(row)
+        }
+        switch account.serverHold {
+            case .termsRequired:
+                var row = ActivityRow(
+                    id: "hold-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
+                    detail: "Your server has new terms of service. Syncing waits until you accept them in the browser."
+                )
+                row.buttons = [ActivityButton(title: "Review Terms…", action: .reviewTerms)]
+                rows.append(row)
+            case let .unsupportedVersion(version):
+                rows.append(ActivityRow(
+                    id: "hold-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
+                    detail: "Your server runs Nextcloud \(version), which Bruma does not support. Syncing waits until it runs Nextcloud \(ServerVersion.oldestSupported) or later."
+                ))
+            default: break
         }
         if account.isPasswordUnsaved {
             rows.append(ActivityRow(

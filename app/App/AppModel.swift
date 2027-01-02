@@ -1652,6 +1652,10 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         session(ofDomain: domain)?.engineFailuresChanged()
     }
 
+    func engineHeld(reason: String, domain: String) {
+        session(ofDomain: domain)?.engineHeld(reason: reason)
+    }
+
     func engineExcluded(path: String, name: String, reason: String, domain: String) {
         session(ofDomain: domain)?.engineExcluded(SyncProblem(path: path, name: name, reason: reason))
     }

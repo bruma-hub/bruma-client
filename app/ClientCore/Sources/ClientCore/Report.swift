@@ -271,6 +271,8 @@ public struct Report: Equatable, Identifiable, Sendable {
                 case .offline: "offline"
                 case .serverUnavailable: "server unavailable"
                 case .serverThrottling: "server limiting attempts"
+                case .termsRequired: "terms of service not accepted"
+                case let .serverUnsupported(version): "unsupported server version \(version)"
                 case .waitingForMacOS: "waiting for macOS"
                 case .connecting: "connecting"
                 case .syncing: "syncing"

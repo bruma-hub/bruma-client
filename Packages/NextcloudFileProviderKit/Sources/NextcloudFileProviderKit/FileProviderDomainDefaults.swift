@@ -25,6 +25,7 @@ public struct FileProviderDomainDefaults {
         case lastSeenExtensionVersion
         case debugLoggingEnabled
         case blockSync
+        case serverHold
         case latestSeenDatabaseVersion
         case ignoreList
         case vacatedPaths
@@ -252,6 +253,11 @@ public struct FileProviderDomainDefaults {
     }
 
     /// Where the database was opened last, which tells a missing file from a new account.
+    var serverHold: String? {
+        get { internalConfig[ConfigKey.serverHold.rawValue] as? String }
+        nonmutating set { update { $0[ConfigKey.serverHold.rawValue] = newValue } }
+    }
+
     var databasePath: String? {
         get { internalConfig[ConfigKey.databasePath.rawValue] as? String }
         nonmutating set { update { $0[ConfigKey.databasePath.rawValue] = newValue } }

@@ -72,7 +72,7 @@ public struct AccountStatus: Equatable, Sendable {
     /// Whether the server does not answer as it should, which is why some items wait.
     public var isWaitingForServer: Bool {
         switch serverError {
-            case .unreachable, .unavailable, .unexpectedResponse, .throttled, .insecureRedirect: true
+            case .unreachable, .unavailable, .unexpectedResponse, .throttled, .insecureRedirect, .termsRequired, .unsupportedVersion: true
             case nil, .cancelled, .unauthorized: false
         }
     }
@@ -124,6 +124,9 @@ public enum SyncState: Equatable, Sendable {
     case offline, serverUnavailable
     /// The server limits attempts and is asked again later.
     case serverThrottling
+    case termsRequired
+    /// With the major version of the server.
+    case serverUnsupported(Int)
     /// macOS has not finished offering the items again. Nothing tells when it will.
     case waitingForMacOS
     case connecting, syncing
@@ -141,6 +144,8 @@ public enum SyncState: Equatable, Sendable {
         if !status.hasFolder { return .folderMissing }
         if !status.isFolderEnabled { return .folderOff }
         if status.needsSignIn || status.serverError == .unauthorized { return .signInRequired }
+        if status.serverError == .termsRequired { return .termsRequired }
+        if case let .unsupportedVersion(version) = status.serverError { return .serverUnsupported(version) }
         if status.databaseProblem != nil { return .databaseProblem }
         if status.problems.contains(where: \.isQuota) { return .storageFull }
         // Held changes wait like those for a server that does not answer.
@@ -158,6 +163,8 @@ public enum SyncState: Equatable, Sendable {
             case .unreachable: return .offline
             case .unavailable, .unexpectedResponse, .insecureRedirect: return .serverUnavailable
             case .throttled: return .serverThrottling
+            case .termsRequired: return .termsRequired
+            case let .unsupportedVersion(version): return .serverUnsupported(version)
             // A cancelled check says nothing about the server.
             case nil, .cancelled, .unauthorized: break
         }
@@ -215,22 +222,24 @@ public enum SyncState: Equatable, Sendable {
             case .folderOff: 0
             case .folderMissing: 1
             case .signInRequired: 2
-            case .databaseProblem: 3
-            case .storageFull: 4
-            case .notSynced: 5
-            case .paused: 6
-            case .offline: 7
-            case .serverUnavailable: 8
-            case .serverThrottling: 9
-            case .waitingForMacOS: 10
-            case .connecting: 11
-            case .syncing: 12
-            case .needsAttention: 13
-            case .onlyOnThisMac: 14
-            case .checkingDownloads: 15
-            case .downloadsLeft: 16
-            case .upToDate: 17
-            case .noAccount: 18
+            case .termsRequired: 3
+            case .serverUnsupported: 4
+            case .databaseProblem: 5
+            case .storageFull: 6
+            case .notSynced: 7
+            case .paused: 8
+            case .offline: 9
+            case .serverUnavailable: 10
+            case .serverThrottling: 11
+            case .waitingForMacOS: 12
+            case .connecting: 13
+            case .syncing: 14
+            case .needsAttention: 15
+            case .onlyOnThisMac: 16
+            case .checkingDownloads: 17
+            case .downloadsLeft: 18
+            case .upToDate: 19
+            case .noAccount: 20
         }
     }
 }

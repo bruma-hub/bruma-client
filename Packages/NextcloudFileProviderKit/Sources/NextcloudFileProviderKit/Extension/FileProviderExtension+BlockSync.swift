@@ -27,16 +27,19 @@ public extension FileProviderExtension {
     /// A key which is absent, or set to something which is not a boolean, means synchronization is not blocked. A malformed value must never be a reason to stop synchronizing.
     ///
     var blockSync: Bool {
-        config.blockSync ?? false
+        config.blockSync == true || serverHold != nil
     }
 
     ///
     /// Hold every change back, or let them go again. Nothing is disconnected: what macOS asks for meanwhile is refused as if the server could not be reached, which macOS repeats later.
     ///
     internal func setSyncPaused(_ isPaused: Bool) {
+        holdChanges.lock()
+        defer { holdChanges.unlock() }
+
         // Before the running calls are stopped, so that none of them starts over.
         config.blockSync = isPaused ? true : nil
-        if isPaused {
+        if blockSync {
             runningOperations.hold()
         } else {
             runningOperations.release()
@@ -58,19 +61,23 @@ public extension FileProviderExtension {
                 runningOperations.hold()
                 return
             }
-            runningOperations.release()
+            resumeAfterBlock()
+        }
+    }
 
-            logger.info("Synchronization is no longer blocked, releasing throttled items.")
-            // Kept downloads which were refused are asked for again.
-            keptDownloadRequests.askForAll()
+    internal func resumeAfterBlock() {
+        runningOperations.release()
 
-            manager?.signalErrorResolved(NSFileProviderError(.serverUnreachable)) { [weak self] error in
-                guard let error else {
-                    return
-                }
+        logger.info("Synchronization is no longer blocked, releasing throttled items.")
+        // Kept downloads which were refused are asked for again.
+        keptDownloadRequests.askForAll()
 
-                self?.logger.error("Could not report that synchronization is no longer blocked.", [.error: error])
+        manager?.signalErrorResolved(NSFileProviderError(.serverUnreachable)) { [weak self] error in
+            guard let error else {
+                return
             }
+
+            self?.logger.error("Could not report that synchronization is no longer blocked.", [.error: error])
         }
     }
 }

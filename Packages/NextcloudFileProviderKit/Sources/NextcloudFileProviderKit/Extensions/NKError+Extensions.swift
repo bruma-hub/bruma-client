@@ -28,6 +28,9 @@ extension NKError {
     /// The server's trash does not say where a folder is, of which nothing is stored.
     static let goneFromTrash = NKError(errorCode: -2003, errorDescription: "The server's trash no longer has the folder.")
 
+    /// Not sent, or refused, because of a ``ServerHoldReason``.
+    static let serverHold = NKError(errorCode: -2004, errorDescription: "Nothing is sent to the server for the time being.")
+
     var isCancelledError: Bool {
         errorCode == NSURLErrorCancelled
     }

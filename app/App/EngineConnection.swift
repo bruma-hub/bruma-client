@@ -50,6 +50,8 @@ extension NSFileProviderService: EngineService {}
     func showNextQuestions() async throws
     /// Returns once it is in effect.
     func setSyncPaused(_ paused: Bool) async throws
+    /// See `ServerError.holdReason`; nil lets the engine go on.
+    func setServerHold(_ reason: String?) async throws
     /// Starts nothing in the engine.
     func reportFacts() async throws -> EngineFacts
     func runningDownloads() async throws -> [QueueItem]
@@ -298,6 +300,12 @@ extension NSFileProviderService: EngineService {}
     func setSyncPaused(_ paused: Bool) async throws {
         try await ask(within: requestLimit) { service, reply in
             service.setSyncPaused(paused) { reply.finish(.success(())) }
+        }
+    }
+
+    func setServerHold(_ reason: String?) async throws {
+        try await ask(within: requestLimit) { service, reply in
+            service.setServerHold(reason) { reply.finish(.success(())) }
         }
     }
 

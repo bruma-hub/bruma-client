@@ -24,6 +24,11 @@ public struct RootFolder: Sendable, Equatable {
     }
 }
 
+/// What the server says about its terms of service; `signed` also without the app for them.
+public enum TermsState: Sendable {
+    case open, signed, unknown
+}
+
 public struct ServerAPI: Sendable {
     private let server: URL
     private let authorization: String
@@ -35,6 +40,31 @@ public struct ServerAPI: Sendable {
         authorization = "Basic " + Data("\(loginName):\(password)".utf8).base64EncodedString()
         token = password
         self.http = http
+    }
+
+    @discardableResult
+    public func requireSupportedVersion() async throws(ServerError) -> Bool {
+        try await http.requireSupportedVersion(of: server)
+    }
+
+    /// Asked apart from the listing of the files, which may succeed while new terms wait.
+    public func termsState() async throws(ServerError) -> TermsState {
+        struct Response: Decodable {
+            struct OCS: Decodable { let data: Terms }
+            struct Terms: Decodable { let hasSigned: Bool }
+            let ocs: OCS
+        }
+        let url = server.appending(path: "ocs/v2.php/apps/terms_of_service/terms")
+            .appending(queryItems: [URLQueryItem(name: "format", value: "json")])
+        let (body, response) = try await http.send(request("GET", url))
+        switch response.statusCode {
+            case 200:
+                let hasSigned = (try? JSONDecoder().decode(Response.self, from: body))?.ocs.data.hasSigned
+                return hasSigned.map { $0 ? .signed : .open } ?? .unknown
+            case 404: return .signed
+            case 429: throw ServerError(response: response)
+            default: return .unknown
+        }
     }
 
     public func currentUser() async throws(ServerError) -> ServerUser {

@@ -25,11 +25,12 @@ extension Account {
 
 /// What the status row of Settings offers when the account needs the user.
 public enum AccountButton: Sendable {
-    case signIn, openSystemSettings, openFinder, showQuestion
+    case signIn, reviewTerms, openSystemSettings, openFinder, showQuestion
 
     public var title: String {
         switch self {
             case .signIn: "Sign In Again…"
+            case .reviewTerms: "Review Terms…"
             case .openSystemSettings: "Open System Settings…"
             case .openFinder: "Open Finder"
             case .showQuestion: "Show in Sync Activity"
@@ -39,6 +40,7 @@ public enum AccountButton: Sendable {
     public static func offered(in state: SyncState) -> [AccountButton] {
         switch state {
             case .signInRequired: [.signIn]
+            case .termsRequired: [.reviewTerms]
             // A folder that was never turned on is turned on in Finder.
             case .folderOff: [.openSystemSettings, .openFinder]
             case .databaseProblem, .needsAttention: [.showQuestion]

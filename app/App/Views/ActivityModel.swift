@@ -41,6 +41,7 @@ import Observation
             account.isServerAvailable = session.isConnected && status.serverError == nil
             account.isWaitingForServer = status.isWaitingForServer
             account.isPaused = status.isPaused
+            account.serverHold = status.serverError?.holdReason == nil ? nil : status.serverError
             account.isPasswordUnsaved = session.isPasswordUnsaved
             account.databaseProblem = session.databaseProblem
             account.databaseLosses = session.databaseLosses
@@ -169,7 +170,7 @@ import Observation
                 let deletions: [QueueItem.Kind] = [.deletion(toTrash: false), .deletion(toTrash: true)]
                 let isDeletion = lists[session.id]?.queue.contains { $0.id == item && deletions.contains($0.kind) } == true
                 return try await ActionMessage.text(for: session.pendingActions.cancel(item), deletion: isDeletion)
-            case .showInFinder, .showFolder, .dismissPreserved, .answerDatabase, .dismissLosses, .askMacOSAgain, .showNextQuestions, .signIn, .reportProblem:
+            case .showInFinder, .showFolder, .dismissPreserved, .answerDatabase, .dismissLosses, .askMacOSAgain, .showNextQuestions, .signIn, .reviewTerms, .reportProblem:
                 return nil
         }
     }

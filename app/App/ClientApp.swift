@@ -273,7 +273,8 @@ extension AccountServices {
               let group = Bundle.main.object(forInfoDictionaryKey: "ClientAppGroup") as? String,
               let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
         else { preconditionFailure("The app is built without its identifier or its app group") }
-        let http = URLSessionHTTPClient(userAgent: EngineConnection.userAgent)
+        let userAgent = EngineConnection.userAgent
+        let http = URLSessionHTTPClient(userAgent: userAgent)
 
         return AccountServices(
             store: AccountStore(fileURL: .applicationSupportDirectory.appending(path: "Accounts.json")),
@@ -292,7 +293,11 @@ extension AccountServices {
                 (UserDefaults.standard.object(forKey: "deletionWarning") as? Int).flatMap(DeletionWarning.init) ?? .standard
             },
             saveDeletionWarning: { UserDefaults.standard.set($0.rawValue, forKey: "deletionWarning") },
-            wipes: WipeStore(fileURL: .applicationSupportDirectory.appending(path: "Wipes.json"))
+            wipes: WipeStore(fileURL: .applicationSupportDirectory.appending(path: "Wipes.json")),
+            openPushSocket: { url throws(ServerError) in
+                URLSessionPushSocket(url: url, userAgent: userAgent)
+            },
+            systemSleep: { SystemSleep.changes() }
         )
     }
 }

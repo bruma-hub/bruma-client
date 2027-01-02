@@ -65,6 +65,42 @@ public struct ServerAPI: Sendable {
         )
     }
 
+    /// Where the server's push messages for files are, `nil` if it has none that may be used.
+    public func pushEndpoint() async throws(ServerError) -> URL? {
+        let url = server.appending(path: "ocs/v2.php/cloud/capabilities")
+            .appending(queryItems: [URLQueryItem(name: "format", value: "json")])
+        let (body, status) = try await http.successfulResponse(to: request("GET", url))
+        guard let answer = try? JSONDecoder().decode(CapabilitiesResponse.self, from: body) else {
+            throw .unexpectedResponse(status)
+        }
+        guard let push = answer.ocs.data.capabilities.push, push.type.contains("files"),
+              let endpoint = URL(string: push.endpoints.websocket), mayReceivePassword(endpoint)
+        else { return nil }
+        return endpoint
+    }
+
+    // The app password goes there: only to the account's own host and port, and encrypted unless it stays on this Mac.
+    private func mayReceivePassword(_ endpoint: URL) -> Bool {
+        let scheme = endpoint.scheme?.lowercased()
+        let isLocal = scheme == "ws" && server.scheme == "http" && ServerAddress.isLoopback(endpoint.host() ?? "")
+        guard scheme == "wss" || isLocal, endpoint.user() == nil, endpoint.password() == nil,
+              let host = endpoint.host()?.lowercased(), host == server.host()?.lowercased()
+        else { return false }
+        let port = endpoint.port ?? (scheme == "wss" ? 443 : 80)
+        return port == server.port ?? (server.scheme == "https" ? 443 : 80)
+    }
+
+    /// What others shared with the user. Entries that cannot be shown are left out.
+    public func sharedWithMe(userID: String) async throws(ServerError) -> [SharedItem] {
+        let url = server.appending(path: "ocs/v2.php/apps/files_sharing/api/v1/shares")
+            .appending(queryItems: [URLQueryItem(name: "shared_with_me", value: "true"), URLQueryItem(name: "format", value: "json")])
+        let (body, status) = try await http.successfulResponse(to: request("GET", url))
+        guard let answer = try? JSONDecoder().decode(SharesResponse.self, from: body) else {
+            throw .unexpectedResponse(status)
+        }
+        return answer.ocs.data.compactMap(\.item).filter { $0.ownerID != userID }
+    }
+
     public func revokePassword() async throws(ServerError) {
         let url = server.appending(path: "ocs/v2.php/core/apppassword")
         _ = try await http.successfulResponse(to: request("DELETE", url))
@@ -114,6 +150,93 @@ public struct ServerAPI: Sendable {
         var components = URLComponents(url: server.appending(path: "remote.php/dav/files"), resolvingAgainstBaseURL: false)!
         components.percentEncodedPath += "/\(segment)/"
         return components.url!
+    }
+
+    private struct CapabilitiesResponse: Decodable {
+        struct OCS: Decodable {
+            struct Content: Decodable {
+                let capabilities: Capabilities
+            }
+
+            let data: Content
+        }
+
+        struct Capabilities: Decodable {
+            enum CodingKeys: String, CodingKey { case push = "notify_push" }
+
+            let push: Push?
+
+            // A form that is not understood counts as no push, and is not asked again and again.
+            init(from decoder: any Decoder) throws {
+                push = try? decoder.container(keyedBy: CodingKeys.self).decode(Push.self, forKey: .push)
+            }
+        }
+
+        struct Push: Decodable {
+            struct Endpoints: Decodable {
+                let websocket: String
+            }
+
+            let type: [String]
+            let endpoints: Endpoints
+        }
+
+        let ocs: OCS
+    }
+
+    private struct SharesResponse: Decodable {
+        struct OCS: Decodable {
+            let data: [Entry]
+        }
+
+        // One entry of an unknown form must not hide the others.
+        struct Entry: Decodable {
+            enum CodingKeys: String, CodingKey {
+                case id
+                case owner = "uid_owner"
+                case ownerName = "displayname_owner"
+                case path = "file_target"
+                case file = "file_source"
+            }
+
+            let item: SharedItem?
+
+            init(from decoder: any Decoder) throws {
+                guard let values = try? decoder.container(keyedBy: CodingKeys.self),
+                      let id = try? values.decode(Identifier.self, forKey: .id).text,
+                      let owner = try? values.decode(String.self, forKey: .owner),
+                      let path = try? values.decode(String.self, forKey: .path)
+                else {
+                    item = nil
+                    return
+                }
+                let parts = path.split(separator: "/")
+                guard !parts.isEmpty, !parts.contains("..") else {
+                    item = nil
+                    return
+                }
+                item = SharedItem(
+                    id: id, ownerID: owner, ownerName: (try? values.decode(String.self, forKey: .ownerName)) ?? owner,
+                    path: path, fileID: (try? values.decode(Identifier.self, forKey: .file).text) ?? ""
+                )
+            }
+        }
+
+        let ocs: OCS
+    }
+
+    /// Sent as a number or as text.
+    private struct Identifier: Decodable {
+        let text: String
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let number = try? value.decode(Int.self) {
+                text = String(number)
+            } else {
+                text = try value.decode(String.self)
+            }
+        }
     }
 
     private struct WipeResponse: Decodable {

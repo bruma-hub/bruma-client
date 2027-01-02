@@ -278,6 +278,8 @@
             var state: String?
             /// The reason by path; nil without the app.
             var excluded: [String: String]?
+            /// Nil without the app.
+            var push: Bool?
         }
 
         @MainActor static func status(of model: AppModel) async throws -> String {
@@ -288,7 +290,8 @@
                     id: session.id, folder: await session.location()?.path(percentEncoded: false),
                     enabled: session.isFolderEnabled, connected: session.isConnected,
                     state: String(describing: SyncState.of(session.status)),
-                    excluded: Dictionary(uniqueKeysWithValues: session.excludedItems.map { ($0.path, $0.reason) })
+                    excluded: Dictionary(uniqueKeysWithValues: session.excludedItems.map { ($0.path, $0.reason) }),
+                    push: await session.hasPush
                 ))
             }
             return try json(statuses)

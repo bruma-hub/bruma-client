@@ -29,7 +29,7 @@ public enum ServerError: Error, Equatable {
         }
     }
 
-    init(response: HTTPURLResponse) {
+    public init(response: HTTPURLResponse) {
         self.init(status: response.statusCode)
         if case .throttled = self, let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap({ Int($0) }) {
             self = .throttled(retryAfter: .seconds(seconds))

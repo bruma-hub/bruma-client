@@ -186,7 +186,9 @@ targets:
       - App/FolderRemoval.swift
       - App/ItemOffer.swift
       - App/PendingActionsController.swift
+      - App/PushSocket.swift
       - App/ReportModel.swift
+      - App/SystemSleep.swift
     dependencies:
       - package: ClientCore
       - { package: NextcloudFileProviderKit, product: NextcloudFileProviderXPC }

@@ -20,6 +20,90 @@ struct ServerAPITests {
         <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>
         """
 
+    static func capabilities(_ endpoint: String, types: String = #"["files","activities"]"#) -> String {
+        #"{"ocs":{"data":{"capabilities":{"notify_push":{"type":\#(types),"endpoints":{"websocket":"\#(endpoint)"}}}}}}"#
+    }
+
+    @Test func theEndpointIsTakenFromTheCapabilities() async throws {
+        let http = StubHTTPClient([.status(200, Self.capabilities("wss://Cloud.example.com:443/push/ws"))])
+
+        #expect(try await api(http).pushEndpoint()?.absoluteString == "wss://Cloud.example.com:443/push/ws")
+        let request = try #require(await http.requests.first)
+        #expect(request.url?.absoluteString == "https://cloud.example.com/nextcloud/ocs/v2.php/cloud/capabilities?format=json")
+        #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+    }
+
+    @Test(arguments: [
+        #"{"ocs":{"data":{"capabilities":{}}}}"#,
+        #"{"ocs":{"data":{"capabilities":{"notify_push":{"type":["notifications"],"endpoints":{"websocket":"wss://cloud.example.com/push/ws"}}}}}}"#,
+        #"{"ocs":{"data":{"capabilities":{"notify_push":{"type":"files"}}}}}"#,
+    ])
+    func aServerWithoutPushHasNoEndpoint(body: String) async throws {
+        let http = StubHTTPClient([.status(200, body)])
+
+        #expect(try await api(http).pushEndpoint() == nil)
+        #expect(await http.requests.count == 1)
+    }
+
+    @Test(arguments: [
+        ("https://cloud.example.com", "wss://cloud.example.com/push/ws", true),
+        ("https://cloud.example.com:8443", "wss://cloud.example.com:8443/push/ws", true),
+        ("https://cloud.example.com", "wss://push.example.com/push/ws", false),
+        ("https://cloud.example.com", "wss://cloud.example.com:8443/push/ws", false),
+        ("https://cloud.example.com", "ws://cloud.example.com/push/ws", false),
+        ("https://cloud.example.com", "ws://cloud.example.com:443/push/ws", false),
+        ("https://cloud.example.com", "https://cloud.example.com/push/ws", false),
+        ("https://cloud.example.com", "wss://ana@cloud.example.com/push/ws", false),
+        ("http://127.0.0.1:18080", "ws://127.0.0.1:18080/push/ws", true),
+        ("http://127.0.0.1:18080", "ws://127.0.0.1:7867/ws", false),
+        ("http://127.0.0.1:18080", "ws://cloud.example.com:18080/push/ws", false),
+        ("https://localhost", "ws://localhost:443/push/ws", false),
+    ])
+    func anEndpointElsewhereOrInClearIsNotUsed(server: String, endpoint: String, isUsed: Bool) async throws {
+        let http = StubHTTPClient([.status(200, Self.capabilities(endpoint))])
+        let api = ServerAPI(server: URL(string: server)!, loginName: "ana", password: "secret", http: http)
+
+        #expect(try await api.pushEndpoint() == (isUsed ? URL(string: endpoint) : nil))
+    }
+
+    static func shares(_ entries: [String]) -> String {
+        #"{"ocs":{"meta":{"statuscode":200},"data":[\#(entries.joined(separator: ","))]}}"#
+    }
+
+    @Test func theSharesWithTheUserAreRead() async throws {
+        let http = StubHTTPClient([.status(200, Self.shares([
+            #"{"id":"12","uid_owner":"bo","displayname_owner":"Bo Li","file_target":"/Site plan.pdf","file_source":345}"#,
+            #"{"id":13,"uid_owner":"cy","file_target":"/Team/Notes","file_source":"346"}"#,
+        ]))])
+
+        #expect(try await api(http).sharedWithMe(userID: "ana") == [
+            SharedItem(id: "12", ownerID: "bo", ownerName: "Bo Li", path: "/Site plan.pdf", fileID: "345"),
+            SharedItem(id: "13", ownerID: "cy", ownerName: "cy", path: "/Team/Notes", fileID: "346"),
+        ])
+        let request = try #require(await http.requests.first)
+        #expect(request.url?.absoluteString
+            == "https://cloud.example.com/nextcloud/ocs/v2.php/apps/files_sharing/api/v1/shares?shared_with_me=true&format=json")
+        #expect(request.value(forHTTPHeaderField: "OCS-APIRequest") == "true")
+    }
+
+    @Test func theUsersOwnSharesAndUnusableOnesAreLeftOut() async throws {
+        let http = StubHTTPClient([.status(200, Self.shares([
+            #"{"id":"1","uid_owner":"ana","file_target":"/Mine"}"#,
+            #"{"id":"2","uid_owner":"bo","file_target":"/a/../b"}"#,
+            #"{"id":"3","uid_owner":"bo","file_target":""}"#,
+            #"{"uid_owner":"bo","file_target":"/No identifier"}"#,
+            #"{"id":"5","uid_owner":"bo","file_target":"/Kept..txt"}"#,
+        ]))])
+
+        #expect(try await api(http).sharedWithMe(userID: "ana").map(\.id) == ["5"])
+    }
+
+    @Test func anAnswerThatIsNoListIsNotTakenAsEmpty() async {
+        let http = StubHTTPClient([.status(200, #"{"ocs":{"meta":{}}}"#)])
+
+        await #expect(throws: ServerError.unexpectedResponse(200)) { try await api(http).sharedWithMe(userID: "ana") }
+    }
+
     @Test func readsTheCurrentUser() async throws {
         let http = StubHTTPClient([.status(200, Self.user)])
 

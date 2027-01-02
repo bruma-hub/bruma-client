@@ -13,6 +13,7 @@ protocol AccountServer: Sendable {
     func revokePassword() async throws(ServerError)
     func isWipeOrdered() async throws(ServerError) -> Bool
     func reportWipe() async throws(ServerError)
+    func pushEndpoint() async throws(ServerError) -> URL?
 }
 
 extension ServerAPI: AccountServer {}
@@ -39,6 +40,10 @@ struct AccountServices {
     var sleepBetweenWipeChecks: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The limit for the question a removal by hand asks first.
     var sleepBeforeGivingUpOnRemovalQuestion: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    let openPushSocket: @Sendable (URL) async throws(ServerError) -> any PushSocket
+    let systemSleep: @MainActor () -> AsyncStream<SystemSleep>
+    var sleepForPush: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0, tolerance: $0 / 10) }
+    var pushJitter: @Sendable () -> Double = { .random(in: 0.5 ... 1.5) }
 
     // Off the main actor: the Keychain can wait for the user to unlock it.
     @concurrent static func offMainActor<Value: Sendable>(
@@ -136,6 +141,10 @@ struct AccountServices {
     @ObservationIgnored private var isWoken = false
     @ObservationIgnored private var monitor: ChangeMonitor?
     @ObservationIgnored private(set) var monitoring: Task<Void, Never>?
+    @ObservationIgnored private var pushListener: PushListener?
+    @ObservationIgnored private var listening: Task<Void, Never>?
+    /// The engine reported a failure since the last scheduled check.
+    @ObservationIgnored private var hasNewFailure = false
     // Changes whenever monitoring starts or stops, so that late answers are recognized.
     @ObservationIgnored private var monitoringRun = 0
     @ObservationIgnored private var pendingReads: AsyncStream<Void>.Continuation?
@@ -164,6 +173,11 @@ struct AccountServices {
     }
 
     var isStarted: Bool { work != nil }
+
+    /// Whether the server says when something changes.
+    var hasPush: Bool {
+        get async { await pushListener?.isConnected ?? false }
+    }
 
     var folderState: FolderState { isFolderMissing ? .missing : status.isFolderEnabled ? .on : .off }
 
@@ -531,6 +545,7 @@ struct AccountServices {
     /// Stops sending the password. The connection stays open, because closing it could drop the last request.
     private func requireSignIn() {
         isSignInRequired = true
+        stopListening()
         work?.cancel()
         connectionLost()
         pendingActions.stop()
@@ -632,13 +647,18 @@ struct AccountServices {
                 return try await rootETag(in: run)
             },
             signal: { [weak self] in await self?.signalChanges(in: run) ?? false },
-            report: { [weak self] in await self?.serverAnswered($0, in: run) },
-            sleep: services.sleepBetweenServerChecks
+            report: { [weak self] in await self?.serverAnswered($0, isScheduled: $1, in: run) },
+            sleep: services.sleepBetweenServerChecks,
+            needsRequest: { [weak self] in await self?.needsServerRequest(in: run) ?? true }
         )
         self.monitor = monitor
+        let systemSleeps = services.systemSleep()
         monitoring = Task { [weak self, folders = services.folders] in
             await withDiscardingTaskGroup { group in
                 group.addTask { await monitor.run() }
+                group.addTask {
+                    for await change in systemSleeps { await self?.systemChanged(change, in: run) }
+                }
                 group.addTask {
                     for await _ in folders.pendingItemChanges() { pendingReads.yield() }
                 }
@@ -657,6 +677,7 @@ struct AccountServices {
     }
 
     private func stopMonitoring() {
+        stopListening()
         monitoringRun += 1
         monitoring?.cancel()
         monitoring = nil
@@ -692,13 +713,19 @@ struct AccountServices {
         return isSignalled
     }
 
-    private func serverAnswered(_ error: ServerError?, in run: Int) async {
+    // A check that push asked for moves no count of checks: retries keep their pace however often the server speaks.
+    private func serverAnswered(_ error: ServerError?, isScheduled: Bool, in run: Int) async {
         guard run == monitoringRun else { return }
         let isBack = error == nil && serverError != nil
         serverError = error
-        serverChecks += 1
-        pendingActions.serverAnswered(error)
+        if isScheduled {
+            serverChecks += 1
+            hasNewFailure = false
+        }
+        if isScheduled || isBack || error != nil { pendingActions.serverAnswered(error) }
         pendingReads?.yield()
+        if let pause = error?.throttlePause { await pushListener?.pause(for: pause) }
+        guard run == monitoringRun else { return }
         guard error == nil else {
             if let error, Self.isRefusal(error) {
                 if error == .unauthorized || refusals.isMultiple(of: Self.refusalsBetweenWipeChecks) { checkForWipe() }
@@ -719,6 +746,9 @@ struct AccountServices {
         } else if isBack, !isConnected {
             wake()
         }
+        // Only now, so that no password goes to push before a check has shown that it works.
+        if listening == nil { startListening(in: run) }
+        await pushListener?.serverAccepted()
         if isConnected { await readFailures() }
         guard run == monitoringRun, let folder else { return }
 
@@ -727,9 +757,9 @@ struct AccountServices {
         let itemsWaiting = Set(allProblems.filter(\.waitsForServer).map(\.id)).union(refused)
         let hasUnreadChanges = engineStatus.report?.hasReadRemoteChanges == false || allProblems.contains(where: \.isReading)
         // No item has an empty identifier.
-        let isDue = retryPace.isDue(for: hasUnreadChanges ? itemsWaiting.union([""]) : itemsWaiting)
-        let wasAsked = mustRetryAll
-        mustRetryAll = false
+        let isDue = isScheduled && retryPace.isDue(for: hasUnreadChanges ? itemsWaiting.union([""]) : itemsWaiting)
+        let wasAsked = isScheduled && mustRetryAll
+        if wasAsked { mustRetryAll = false }
         if isBack || wasAsked {
             _ = await services.folders.retryItems(
                 of: folder, waitingFor: [.serverUnreachable, .notAuthenticated, .cannotSynchronize, .insufficientQuota]
@@ -743,6 +773,75 @@ struct AccountServices {
         if hasUnreadChanges, !wasAsked, isBack || isDue, run == monitoringRun { _ = await engine?.signalChanges() }
     }
 
+    // MARK: - Push
+
+    private func startListening(in run: Int) {
+        guard run == monitoringRun, !isSignInRequired else { return }
+        let listener = PushListener(
+            endpoint: { [weak self] () throws(ServerError) in
+                guard let self else { throw .cancelled }
+                return try await pushEndpoint(in: run)
+            },
+            open: services.openPushSocket,
+            credentials: { [weak self] in await self?.pushCredentials(in: run) },
+            onEvent: { [weak self] in await self?.lookForPushedChanges(in: run) },
+            sleep: services.sleepForPush, jitter: services.pushJitter
+        )
+        pushListener = listener
+        listening = Task { await listener.run() }
+    }
+
+    /// Everything that ends push comes here.
+    private func stopListening() {
+        listening?.cancel()
+        listening = nil
+        pushListener = nil
+    }
+
+    /// The password, if it may be sent.
+    private func passwordForPush(in run: Int) async -> String? {
+        guard run == monitoringRun, !isSignInRequired else { return nil }
+        let password = try? await savedPassword()
+        guard run == monitoringRun, !isSignInRequired else { return nil }
+        return password
+    }
+
+    private func pushEndpoint(in run: Int) async throws(ServerError) -> URL? {
+        guard let password = await passwordForPush(in: run) else { throw .cancelled }
+        return try await services.server(account.server, account.loginName, password).pushEndpoint()
+    }
+
+    private func pushCredentials(in run: Int) async -> (login: String, password: String)? {
+        guard let password = await passwordForPush(in: run) else { return nil }
+        return (account.loginName, password)
+    }
+
+    private func lookForPushedChanges(in run: Int) async {
+        guard run == monitoringRun else { return }
+        await monitor?.poke()
+    }
+
+    /// Whether a scheduled check has to ask the server. Not while push is connected and nothing waits.
+    private func needsServerRequest(in run: Int) async -> Bool {
+        guard let pushListener, await pushListener.isConnected, run == monitoringRun else { return true }
+        guard isConnected, hasServerAnswered, areChangesSignalled, serverError == nil, !hasNewFailure, !mustRetryAll,
+              let report = engineStatus.report, report.hasReadRemoteChanges, !report.isCut,
+              report.waitingDownloads.isEmpty, report.waitingUploads.isEmpty, report.kept != .checking
+        else { return true }
+        return allProblems.contains { !$0.waitsForUser || $0.isReading }
+    }
+
+    private func systemChanged(_ change: SystemSleep, in run: Int) async {
+        guard run == monitoringRun else { return }
+        switch change {
+            case .willSleep:
+                await pushListener?.suspend()
+            case .didWake:
+                await pushListener?.restart()
+                await lookForPushedChanges(in: run)
+        }
+    }
+
     // MARK: - Items
 
     func engineReported(_ activity: EngineActivity) {
@@ -753,6 +852,7 @@ struct AccountServices {
     }
 
     func engineFailuresChanged() {
+        hasNewFailure = true
         if isConnected { Task { await readFailures() } }
     }
 

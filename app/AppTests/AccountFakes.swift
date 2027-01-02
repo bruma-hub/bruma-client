@@ -342,6 +342,8 @@ final class FakeServers: Sendable {
         var whileAskingAboutWipe: (@Sendable () -> Void)?
         var beforeAnsweringAboutWipe: (@Sendable () async -> Void)?
         var wipeReportFailure: ServerError?
+        var pushEndpoint: URL?
+        var endpointRequests = 0
         var reportedWipes: [String] = []
         /// The answer to a revocation.
         var revocationFailure: ServerError?
@@ -408,6 +410,13 @@ final class FakeServers: Sendable {
             if let failure { throw failure }
         }
 
+        func pushEndpoint() async throws(ServerError) -> URL? {
+            servers.state.withLock {
+                $0.endpointRequests += 1
+                return $0.pushEndpoint
+            }
+        }
+
         func revokePassword() async throws(ServerError) {
             if Task.isCancelled { throw .cancelled }
             await servers.state.withLock { $0.beforeRevoking }?()
@@ -419,6 +428,51 @@ final class FakeServers: Sendable {
             if let failure { throw failure }
             await servers.state.withLock { $0.afterRevoking }?()
         }
+    }
+}
+
+/// A push connection which a test feeds.
+final class FakePushSocket: PushSocket {
+    private let messages = AsyncStream.makeStream(of: String.self)
+    private let state = Mutex((sent: [String](), isClosed: false))
+    var sent: [String] { state.withLock { $0.sent } }
+    var isClosed: Bool { state.withLock { $0.isClosed } }
+
+    func push(_ message: String) { messages.continuation.yield(message) }
+    func send(_ text: String) async throws(ServerError) { state.withLock { $0.sent.append(text) } }
+
+    func receive() async throws(ServerError) -> String {
+        for await message in messages.stream { return message }
+        throw .unreachable
+    }
+
+    func ping() async throws(ServerError) {}
+
+    func close() {
+        state.withLock { $0.isClosed = true }
+        messages.continuation.finish()
+    }
+}
+
+/// The push server, and the sleep and wake of this Mac.
+final class FakePush: Sendable {
+    private let state = Mutex((sockets: [FakePushSocket](), sleeps: [AsyncStream<SystemSleep>.Continuation]()))
+    var sockets: [FakePushSocket] { state.withLock { $0.sockets } }
+
+    func open() -> FakePushSocket {
+        let socket = FakePushSocket()
+        state.withLock { $0.sockets.append(socket) }
+        return socket
+    }
+
+    func systemSleep() -> AsyncStream<SystemSleep> {
+        let (stream, continuation) = AsyncStream.makeStream(of: SystemSleep.self)
+        state.withLock { $0.sleeps.append(continuation) }
+        return stream
+    }
+
+    func send(_ change: SystemSleep) {
+        for continuation in state.withLock({ $0.sleeps }) { continuation.yield(change) }
     }
 }
 
@@ -812,6 +866,8 @@ final class SavedDeletionWarning: Sendable {
     let checkClock = FakeClock()
     let wipeClock = FakeClock()
     let questionClock = FakeClock()
+    let pushClock = FakeClock()
+    let push = FakePush()
     let savedKeepsChanges = SavedKeepsChanges()
     var keepsChangesOnWipe: Bool {
         get { savedKeepsChanges.value }
@@ -871,7 +927,10 @@ final class SavedDeletionWarning: Sendable {
             wipes: wipes, keepsChangesOnWipe: { [savedKeepsChanges] in savedKeepsChanges.value },
             saveKeepsChangesOnWipe: { [savedKeepsChanges] in savedKeepsChanges.value = $0 },
             sleepBetweenWipeChecks: { [wipeClock] in await wipeClock.sleep($0) },
-            sleepBeforeGivingUpOnRemovalQuestion: { [questionClock] in await questionClock.sleep($0) }
+            sleepBeforeGivingUpOnRemovalQuestion: { [questionClock] in await questionClock.sleep($0) },
+            openPushSocket: { [push] _ throws(ServerError) in push.open() },
+            systemSleep: { [push] in push.systemSleep() },
+            sleepForPush: { [pushClock] in await pushClock.sleep($0) }, pushJitter: { 1 }
         )
     }
 

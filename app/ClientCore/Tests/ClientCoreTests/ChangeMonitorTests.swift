@@ -16,21 +16,35 @@ struct ChangeMonitorTests {
             var signals = 0
             var reports: [ServerError?] = []
             var pauses: [Duration] = []
+            var fetches = 0
+            var needsRequest = true
+            /// Which reports were of scheduled checks.
+            var scheduled: [Bool] = []
         }
 
         let state = Mutex(State())
         var signals: Int { state.withLock { $0.signals } }
         var reports: [ServerError?] { state.withLock { $0.reports } }
+        var fetches: Int { state.withLock { $0.fetches } }
+        var scheduled: [Bool] { state.withLock { $0.scheduled } }
 
         func answer(_ answer: Result<String, ServerError>) { state.withLock { $0.answer = answer } }
         func setCanSignal(_ canSignal: Bool) { state.withLock { $0.canSignal = canSignal } }
 
         func monitor(sleep: @escaping @Sendable (Duration) async -> Void = { _ in }) -> ChangeMonitor {
             ChangeMonitor(
-                fetchETag: { () throws(ServerError) in try self.state.withLock { $0.answer }.get() },
+                fetchETag: { () throws(ServerError) in
+                    try self.state.withLock { $0.fetches += 1; return $0.answer }.get()
+                },
                 signal: { self.state.withLock { $0.signals += 1; return $0.canSignal } },
-                report: { error in self.state.withLock { $0.reports.append(error) } },
-                sleep: sleep
+                report: { error, isScheduled in
+                    self.state.withLock {
+                        $0.reports.append(error)
+                        $0.scheduled.append(isScheduled)
+                    }
+                },
+                sleep: sleep,
+                needsRequest: { self.state.withLock { $0.needsRequest } }
             )
         }
 
@@ -58,6 +72,129 @@ struct ChangeMonitorTests {
     }
 
     private let world = World()
+
+    @Test func aTickWithNothingToAskSendsNoRequest() async {
+        world.state.withLock { $0.needsRequest = false }
+        await world.run([{}, {}])
+        // The first one asks, as nothing is known yet.
+        #expect(world.fetches == 1)
+        #expect(world.reports == [nil, nil, nil])
+        #expect(world.scheduled == [true, true, true])
+    }
+
+    @Test func everyTenthQuietTickAsksAnyway() async {
+        world.state.withLock { $0.needsRequest = false }
+        await world.run(Array(repeating: {}, count: 9))
+        #expect(world.fetches == 1)
+
+        let other = World()
+        other.state.withLock { $0.needsRequest = false }
+        await other.run(Array(repeating: {}, count: 20))
+        #expect(other.fetches == 3)
+    }
+
+    @Test func aTickAfterAFailureAsksAlthoughNothingWaits() async {
+        world.state.withLock { $0.needsRequest = false }
+        world.answer(.failure(.unavailable))
+        await world.run([{}, { [world] in world.answer(.success("a")) }, {}])
+        #expect(world.fetches == 3)
+    }
+
+    @Test func aPokeAsksAtOnceAndSignalsAChangedETag() async {
+        let sleeps = Sleeps()
+        let monitor = world.monitor { await sleeps.sleep($0) }
+        await monitor.checkNow()
+        world.answer(.success("b"))
+
+        await monitor.poke()
+
+        #expect(await eventually { world.signals == 2 && sleeps.isWaiting(for: .seconds(5)) })
+        #expect(world.scheduled == [true, false])
+        await sleeps.release(.seconds(5))
+    }
+
+    @Test func manyPokesBecomeOneLaterCheck() async {
+        let sleeps = Sleeps()
+        let monitor = world.monitor { await sleeps.sleep($0) }
+        await monitor.poke()
+        #expect(await eventually { sleeps.isWaiting(for: .seconds(5)) })
+        for _ in 0 ..< 100 { await monitor.poke() }
+        #expect(world.fetches == 1)
+
+        await sleeps.release(.seconds(5))
+        #expect(await eventually { world.fetches == 2 && sleeps.isWaiting(for: .seconds(5)) })
+        await sleeps.release(.seconds(5))
+        #expect(await eventually { !sleeps.isWaiting(for: .seconds(5)) })
+        #expect(world.fetches == 2)
+        #expect(sleeps.log == [.seconds(5), .seconds(5)])
+    }
+
+    @Test(arguments: [ServerError.throttled(retryAfter: .seconds(600)), .unauthorized, .unexpectedResponse(403)])
+    func aPokeDoesNotAskALimitingOrRefusingServer(error: ServerError) async {
+        let sleeps = Sleeps()
+        let monitor = world.monitor { await sleeps.sleep($0) }
+        world.answer(.failure(error))
+        await monitor.checkNow()
+
+        await monitor.poke()
+        #expect(await eventually { sleeps.isWaiting(for: .seconds(5)) })
+        #expect(world.fetches == 1)
+        await sleeps.release(.seconds(5))
+
+        world.answer(.success("a"))
+        await monitor.checkNow()
+        await monitor.poke()
+        #expect(await eventually { world.fetches == 3 })
+        await sleeps.release(.seconds(5))
+    }
+
+    @Test(arguments: [
+        (ServerError.throttled(retryAfter: .seconds(3600)), Duration.seconds(3600)), (.unauthorized, .seconds(900)),
+    ])
+    func theAnswerToAPokeStartsThePauseOver(error: ServerError, pause: Duration) async {
+        let sleeps = Sleeps()
+        let monitor = world.monitor { await sleeps.sleep($0) }
+        let runner = Task { await monitor.run() }
+        defer { runner.cancel() }
+        #expect(await eventually { sleeps.isWaiting(for: .seconds(30)) })
+        world.answer(.failure(error))
+
+        await monitor.poke()
+
+        #expect(await eventually { sleeps.isWaiting(for: pause) && !sleeps.isWaiting(for: .seconds(30)) })
+        #expect(world.fetches == 2)
+        world.answer(.success("a"))
+        await sleeps.release(pause)
+        #expect(await eventually { world.fetches == 3 })
+    }
+
+    @Test(arguments: [
+        (ServerError.throttled(retryAfter: .seconds(3600)), Duration.seconds(3600)), (.unauthorized, .seconds(900)),
+    ])
+    func aTickWaitingBehindSuchAPokeSendsNothing(error: ServerError, pause: Duration) async {
+        let sleeps = Sleeps()
+        let fetches = Mutex(0)
+        let (answers, answer) = AsyncStream.makeStream(of: Void.self)
+        let monitor = ChangeMonitor(
+            fetchETag: { () throws(ServerError) in
+                if fetches.withLock({ $0 += 1; return $0 }) == 1 { return "a" }
+                for await _ in answers { break }
+                throw error
+            },
+            signal: { true }, report: { _, _ in }, sleep: { await sleeps.sleep($0) }
+        )
+        let runner = Task { await monitor.run() }
+        defer { runner.cancel() }
+        #expect(await eventually { sleeps.isWaiting(for: .seconds(30)) })
+        await monitor.poke()
+        #expect(await eventually { fetches.withLock { $0 } == 2 })
+        // The pause ends while the server has not answered yet.
+        await sleeps.release(.seconds(30))
+        answer.yield()
+
+        #expect(await eventually { sleeps.isWaiting(for: pause) })
+        #expect(fetches.withLock { $0 } == 2)
+    }
 
     @Test func theFirstCheckSignals() async {
         await world.run()
@@ -171,7 +308,7 @@ struct ChangeMonitorTests {
                 running.withLock { $0 -= 1 }
                 return "a"
             },
-            signal: { true }, report: { _ in }
+            signal: { true }, report: { _, _ in }
         )
         await withDiscardingTaskGroup { group in
             for _ in 0 ..< 5 { group.addTask { await monitor.checkNow() } }

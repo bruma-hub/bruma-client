@@ -28,6 +28,8 @@ final class FilesDatabaseManagerBenchmarkTests: NextcloudFileProviderKitTestCase
     static let workingSetChangedRowCount = 500
     static let treeDirectoryCount = 1000
     static let treeChildCount = 100
+    static let renamedSubdirectoryCount = 100
+    static let renamedFilesPerSubdirectory = 1000
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -70,6 +72,51 @@ final class FilesDatabaseManagerBenchmarkTests: NextcloudFileProviderKitTestCase
         options.iterationCount = Self.iterationCount
         options.invocationOptions = [.manuallyStart, .manuallyStop]
         return options
+    }
+
+    ///
+    /// A folder with many files is renamed while another write waits for the database.
+    ///
+    func testBenchmarkRenameDirectoryWithManyDescendants() throws {
+        let debugLogging = UserDefaults.standard.object(forKey: "debugLoggingEnabled")
+        UserDefaults.standard.set(false, forKey: "debugLoggingEnabled")
+        defer { UserDefaults.standard.set(debugLogging, forKey: "debugLoggingEnabled") }
+
+        let childCount = Self.renamedSubdirectoryCount * Self.renamedFilesPerSubdirectory
+        let parentUrl = Self.account.davFilesUrl
+        var renames: [Duration] = []
+        var waits: [Duration] = []
+
+        for _ in 0 ..< 3 {
+            let manager = makeManager()
+            try manager.database.writer.write { db in
+                try ItemMetadataRecord(makeDirectory(ocId: "big", fileName: "Big", parentUrl: parentUrl, etag: "v1")).upsertRow(db)
+                for directory in 0 ..< Self.renamedSubdirectoryCount {
+                    try ItemMetadataRecord(makeDirectory(ocId: "sub-\(directory)", fileName: "sub-\(directory)", parentUrl: parentUrl + "/Big", etag: "v1")).upsertRow(db)
+                    for file in 0 ..< Self.renamedFilesPerSubdirectory {
+                        let index = directory * Self.renamedFilesPerSubdirectory + file
+                        try ItemMetadataRecord(makeFile(index: index, parentUrl: parentUrl + "/Big/sub-\(directory)", etag: "v1")).upsertRow(db)
+                    }
+                }
+                try db.execute(sql: "UPDATE itemMetadata SET reportedRevision = revision")
+            }
+
+            let clock = ContinuousClock()
+            let renamed = DispatchGroup()
+            let started = clock.now
+            DispatchQueue.global().async(group: renamed) {
+                _ = manager.renameDirectoryAndPropagateToChildren(ocId: "big", newServerUrl: parentUrl, newFileName: "Renamed")
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+            waits.append(clock.measure { manager.addItemMetadata(makeFile(index: childCount, parentUrl: parentUrl, etag: "v1")) })
+            renamed.wait()
+            renames.append(clock.now - started)
+
+            XCTAssertEqual(manager.itemMetadata(ocId: "file-0")?.serverUrl, parentUrl + "/Renamed/sub-0")
+        }
+
+        BenchmarkReport.print("rename-directory", items: childCount, durations: renames)
+        BenchmarkReport.print("write-waiting-for-rename", items: childCount, durations: waits)
     }
 
     ///

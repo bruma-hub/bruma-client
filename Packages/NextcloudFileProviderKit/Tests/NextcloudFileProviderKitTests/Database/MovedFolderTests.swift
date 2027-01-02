@@ -112,6 +112,46 @@ extension DatabaseTestSuites {
             #expect(manager.itemMetadata(ocId: "nested")?.serverUrl == filesUrl + "/src/Ontwerp/sub", sourceLocation: sourceLocation)
         }
 
+        // MARK: - Rename
+
+        /// macOS is not asked again about what only moved along, and a row it never had stays to be reported.
+        @Test func aRenamedFolderKeepsWhatIsKnownOfEachRowInIt() throws {
+            seedFolderBelowSource()
+            // The same folder in the other Unicode form, as a server can list it.
+            var decomposed = metadata("decomposed", "c.indd", at: filesUrl + "/src/Ontwerp/Cafe\u{301}")
+            decomposed.syncTime = Date(timeIntervalSinceNow: 3600)
+            store(metadata("cafe", "Caf\u{e9}", at: filesUrl + "/src/Ontwerp", directory: true), decomposed)
+            let file = try #require(manager.itemMetadata(ocId: "file"))
+            manager.markReported([file])
+            let before = try #require(manager.itemMetadata(ocId: "nested"))
+
+            let moved = try #require(manager.renameDirectoryAndPropagateToChildren(ocId: "folder", newServerUrl: filesUrl + "/dst", newFileName: "oud"))
+
+            let newPath = filesUrl + "/dst/oud"
+            #expect(Set(moved.map(\.ocId)) == ["file", "subfolder", "nested", "cafe", "decomposed"])
+            #expect(moved.allSatisfy { manager.itemMetadata(ocId: $0.ocId)?.serverUrl == $0.serverUrl })
+            #expect(manager.normalizedLocationForTesting(ocId: "decomposed")?.serverUrl == newPath + "/Caf\u{e9}")
+            #expect(manager.itemMetadata(ocId: "decomposed")?.serverUrl.unicodeScalars.elementsEqual((newPath + "/Cafe\u{301}").unicodeScalars) == true)
+            let reported = try #require(manager.revisionsForTesting(ocId: "file"))
+            #expect(reported.reported == reported.current)
+            #expect(try #require(manager.revisionsForTesting(ocId: "nested")).reported == nil)
+            #expect(try #require(manager.itemMetadata(ocId: "nested")).syncTime > before.syncTime)
+            #expect(manager.itemMetadata(ocId: "decomposed")?.syncTime == decomposed.syncTime, "A stamp never goes back.")
+        }
+
+        /// A rename which stops in the middle must not leave part of the paths moved.
+        @Test func aRenameWhichFailsBelowTheFolderMovesNothing() throws {
+            seedFolderBelowSource()
+            try manager.database.writer.write { db in
+                try db.execute(sql: "CREATE TRIGGER stopTheRename BEFORE UPDATE ON itemMetadata WHEN OLD.ocId = 'nested' BEGIN SELECT RAISE(ABORT, 'stopped'); END")
+            }
+
+            #expect(manager.renameDirectoryAndPropagateToChildren(ocId: "folder", newServerUrl: filesUrl + "/dst", newFileName: "oud") == nil)
+
+            expectDescendantsStayBelowSource()
+            #expect(manager.itemMetadata(ocId: "folder")?.fileName == "Ontwerp")
+        }
+
         // MARK: - Writers
 
         @Test func aDepthOneListingOfTheNewParentMovesTheFolderWithItsDescendants() {

@@ -14,6 +14,12 @@ struct FolderPlacement: Sendable {
     /// The character between a parked directory's name and its identifier in its holding name, doubled when the directory was already deleted.
     static let holdingNameSeparator = "\u{1}"
 
+    private static let moveSQL = """
+    UPDATE \(ItemMetadataRecord.databaseTableName)
+    SET serverUrl = ?, normalizedServerUrl = ?, normalizedFileName = ?, syncTime = MAX(syncTime, ?)
+    WHERE ocId = ?
+    """
+
     ///
     /// Put `incoming`, a directory about to be written, at its location without mixing up the contents of folders.
     ///
@@ -126,28 +132,26 @@ struct FolderPlacement: Sendable {
         var movedChildren: [SendableItemMetadata] = []
         movedChildren.reserveCapacity(childItemResults.count)
 
+        // Only the location is written: writing a whole row costs several times as much, and a large folder holds up every other write.
+        let move = try db.cachedStatement(sql: Self.moveSQL)
+
         // Parents first: a trigger pins a row moved below a pinned folder, which its parent has to be by then.
         for var childItem in childItemResults.sorted(by: { $0.serverUrl.utf8.count < $1.serverUrl.utf8.count }) {
-            let oldServerUrl = childItem.serverUrl
-            let movedServerUrl = oldServerUrl.replacingOccurrences(
+            let movedServerUrl = childItem.serverUrl.replacingOccurrences(
                 of: oldDirectoryServerUrl, with: newDirectoryServerUrl
             )
             // The row keeps its parent, its name and its lock token, which the server keeps by file ID, so the system sees no change.
             let unchangedSince = try ReportedMark.revision(ocId: childItem.ocId, in: db)
             childItem.updateLocation(serverUrl: movedServerUrl, fileName: childItem.fileName)
             childItem.syncTime = Date()
-            try childItem.upsertRow(db)
+            try move.execute(arguments: [movedServerUrl, childItem.normalizedServerUrl, childItem.normalizedFileName, childItem.syncTime.timeIntervalSinceReferenceDate, childItem.ocId])
             if let unchangedSince {
                 try ReportedMark.carry(ocId: childItem.ocId, unchangedSince: unchangedSince, in: db)
             }
             movedChildren.append(childItem.metadata)
-            logger.debug(
-                """
-                Moved childItem at: \(oldServerUrl)
-                                to: \(movedServerUrl)
-                """
-            )
         }
+
+        logger.debug("Moved \(movedChildren.count) items below the renamed directory.", [.item: ocId])
 
         return movedChildren
     }

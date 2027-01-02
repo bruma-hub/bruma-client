@@ -20,9 +20,11 @@ enum ReportedMark {
     WHERE ocId = ? AND reportedRevision = ?
     """
 
+    private static let revisionSQL = "SELECT revision FROM \(ItemMetadataRecord.databaseTableName) WHERE ocId = ?"
+
     /// The current revision of one row.
     static func revision(ocId: String, in db: Database) throws -> Int64? {
-        try Int64.fetchOne(db, sql: "SELECT revision FROM \(ItemMetadataRecord.databaseTableName) WHERE ocId = ?", arguments: [ocId])
+        try Int64.fetchOne(db.cachedStatement(sql: Self.revisionSQL), arguments: [ocId])
     }
 
     ///

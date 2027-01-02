@@ -32,7 +32,8 @@ struct ReportModelTests {
         _ = try world.existingAccount(password: "Kp4Xq-9mTz2-Ab7cD-eF8gH-jK3Lm")
         await model.start()
         let session = try #require(model.sessions.first)
-        #expect(await eventually { session.isConnected && world.clock.isWaitedFor })
+        // The monitor's first check is over too, so that nothing asks the server by itself any more.
+        try #require(await eventually { session.isConnected && world.clock.isWaitedFor && world.checkClock.isWaitedFor })
         return session
     }
 

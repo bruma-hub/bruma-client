@@ -154,8 +154,9 @@ struct SyncPauseTests {
 
     @Test(arguments: [Offer(contents: mine), Offer(isNew: true, contents: mine)])
     fileprivate func pausingAChunkedUploadKeepsItsChunks(offer: Offer) async throws {
-        let paused = try await pausedInTheSecondChunk(of: offer)
+        let paused = try await Paused(chunkSize: 10)
         defer { paused.finish() }
+        try await stopInTheSecondChunk(of: offer, paused)
 
         paused.provider.setSyncPaused(false)
 
@@ -165,8 +166,9 @@ struct SyncPauseTests {
 
     @Test(arguments: [Offer(contents: mine), Offer(isNew: true, contents: mine)])
     fileprivate func aPausedUploadStartsOverWhenTheServerDroppedItsChunks(offer: Offer) async throws {
-        let paused = try await pausedInTheSecondChunk(of: offer)
+        let paused = try await Paused(chunkSize: 10)
         defer { paused.finish() }
+        try await stopInTheSecondChunk(of: offer, paused)
         paused.server.dropChunkFolders()
 
         paused.provider.setSyncPaused(false)
@@ -178,8 +180,9 @@ struct SyncPauseTests {
     /// The answer to the assembly does not say how large the file became.
     @Test(arguments: [Offer(contents: mine), Offer(isNew: true, contents: mine)])
     fileprivate func aFileAssembledWithoutAChunkIsNotTakenForUploaded(offer: Offer) async throws {
-        let paused = try await pausedInTheSecondChunk(of: offer)
+        let paused = try await Paused(chunkSize: 10)
         defer { paused.finish() }
+        try await stopInTheSecondChunk(of: offer, paused)
         paused.server.dropChunk("1")
 
         paused.provider.setSyncPaused(false)
@@ -188,9 +191,7 @@ struct SyncPauseTests {
     }
 
     /// Stopped while the second of three chunks is on its way.
-    private func pausedInTheSecondChunk(of offer: Offer) async throws -> Paused {
-        let paused = try await Paused(chunkSize: 10)
-        defer { paused.finish() }
+    private func stopInTheSecondChunk(of offer: Offer, _ paused: Paused) async throws {
         paused.server.answer { $0.method == "PUT" && $0.path.hasSuffix("/2") ? .unanswered : nil }
         let puts = paused.requests { $0.method == "PUT" && $0.path.hasSuffix("/2") }
         let answer = Task { try await paused.offer(offer) }
@@ -205,7 +206,6 @@ struct SyncPauseTests {
 
         paused.server.run(beforeAnswer: nil)
         paused.server.answer(with: nil)
-        return paused
     }
 
     /// The server has all of it, so its answer decides.

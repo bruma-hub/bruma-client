@@ -195,20 +195,27 @@ private extension UnknownItemFixture {
         #expect(await fixture.provider.recent().isEmpty)
     }
 
+    /// The server refuses the edit first. macOS repeats it after a listing, and only then is the copy uploaded.
     @Test func aConflictIsListedUnderTheNameOfTheCopy() async throws {
         let fixture = try await UnknownItemFixture.known()
         defer { fixture.finish() }
+        fixture.manager.setMaterializationStates([(ocId: reportID, downloaded: true, visitedDirectory: nil)])
         fixture.server["Folder/Report.txt"] = .init(number: 42, etag: "v2", contents: Data("another version".utf8))
+
+        #expect(try await fixture.modify().error != nil)
+        await MainActor.run {}
+        #expect(await fixture.provider.recent().isEmpty)
         try await fixture.recordItems()
 
-        _ = try await fixture.modify()
+        #expect(try await fixture.modify().error == nil)
 
+        let copy = "Folder/Report (conflicted copy).txt"
+        #expect(fixture.server[copy]?.contents == fixture.edit)
         let records = await fixture.provider.recent()
-        let name = try #require(records.first?.name)
         #expect(records.map(\.kind) == [.uploaded])
-        #expect(name != "Report.txt")
-        #expect(fixture.server["Folder/" + name]?.contents == fixture.edit)
-        #expect(records.map(\.path) == ["Folder/" + name])
+        #expect(records.map(\.name) == ["Report (conflicted copy).txt"])
+        #expect(records.map(\.path) == [copy])
+        #expect(records.map(\.itemIdentifier) != [reportID])
     }
 
     @Test func aChunkedUploadIsListed() async throws {

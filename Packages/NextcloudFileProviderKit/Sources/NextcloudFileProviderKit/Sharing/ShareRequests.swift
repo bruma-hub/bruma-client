@@ -155,6 +155,14 @@ struct ShareRequests {
         return ListedShare(summary: summary, permissions: permissions)
     }
 
+    /// A short password is often part of an ordinary word, so it counts only where it stands alone.
+    private static func repeats(_ message: String, _ password: String) -> Bool {
+        guard password.count < 8 else { return message.contains(password) }
+
+        let alone = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: password) + "(?![\\p{L}\\p{N}])"
+        return !password.isEmpty && message.range(of: alone, options: .regularExpression) != nil
+    }
+
     /// The data of a successful answer.
     private func send(
         _ method: String, _ path: String, query: [URLQueryItem] = [], form: [URLQueryItem] = [], password: Secret? = nil
@@ -178,7 +186,7 @@ struct ShareRequests {
         }
 
         // A server could repeat what was sent to it.
-        if let password, message.contains(password.revealed) {
+        if let password, Self.repeats(message, password.revealed) {
             throw CommandRefusal.refused
         }
 

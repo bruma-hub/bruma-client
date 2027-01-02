@@ -67,6 +67,7 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         )
 
         folderRemote.children = [targetRemote]
+        targetRemote.parent = folderRemote
         folderRemote.parent = rootItem
         rootItem.children = [folderRemote]
 
@@ -1159,6 +1160,7 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         )
 
         folderRemote.children = [targetRemote]
+        targetRemote.parent = folderRemote
         folderRemote.parent = rootItem
         rootItem.children = [folderRemote]
 
@@ -1228,6 +1230,7 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         )
 
         folderRemote.children = [targetRemote]
+        targetRemote.parent = folderRemote
         folderRemote.parent = rootItem
         rootItem.children = [folderRemote]
 

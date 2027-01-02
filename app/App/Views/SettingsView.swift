@@ -67,11 +67,11 @@ private struct LiveAccountsSettings: View {
                 Task { [window] in await removal.remove(session, with: removalActions(on: window)) }
             },
             showInFinder: { id in Task { await session(id)?.showInFinder() } },
-            keepEverything: { id, keeps in Task { await session(id)?.setKeepsEverything(keeps) } },
             rebuild: { id in
                 guard let session = session(id) else { return }
                 Task { [window] in await removal.rebuild(session, with: removalActions(on: window)) }
             },
+            keepEverything: { id, keeps in Task { await session(id)?.setKeepsEverything(keeps) } },
             openInBrowser: { session($0)?.openInBrowser() },
             perform: { button, id in
                 switch button {

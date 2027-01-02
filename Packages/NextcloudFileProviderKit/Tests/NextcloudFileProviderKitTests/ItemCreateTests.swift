@@ -2371,6 +2371,7 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         )
 
         folderRemote.children = [targetRemote]
+        targetRemote.parent = folderRemote
         folderRemote.parent = rootItem
         rootItem.children = [folderRemote]
 
@@ -2458,6 +2459,7 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         )
 
         folderRemote.children = [targetRemote]
+        targetRemote.parent = folderRemote
         folderRemote.parent = rootItem
         rootItem.children = [folderRemote]
 

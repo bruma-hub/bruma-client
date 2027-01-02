@@ -7,6 +7,7 @@ import NextcloudCapabilitiesKit
 @testable import NextcloudFileProviderKit
 import NextcloudFileProviderKitMocks
 import NextcloudKit
+import os
 import Testing
 @testable import TestInterface
 
@@ -284,18 +285,31 @@ struct UserLockTests {
         #expect(fixture.server.requests(method: "LOCK").isEmpty)
     }
 
-    @Test func settingUpTheAccountLearnsWhatTheServerCanDo() async throws {
+    @Test func whatTheServerCanDoIsLearnedWithTheFirstItem() async throws {
         let fixture = UnknownItemFixture(locks: true)
         defer { fixture.server.stop() }
         try #require(!fixture.manager.domainDefaults.serverCanLock)
 
         fixture.provider.resumeRequestsAfterAccountSetup()
+        // What every item handed to macOS asks.
+        _ = await fixture.manager.offersTrash(on: fixture.provider.remote)
 
         let deadline = ContinuousClock.now + asyncTestTimeout
         while !fixture.manager.domainDefaults.serverCanLock, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(fixture.manager.domainDefaults.serverCanLock)
+    }
+
+    @Test func capabilitiesReadBeforeAreToldToANewReader() async throws {
+        let account = UUID().uuidString
+        let capabilities = try #require(Capabilities(data: Data(#"{"ocs":{"data":{"version":{"major":32,"minor":0,"micro":0},"capabilities":{}}}}"#.utf8)))
+        await RetrievedCapabilitiesActor.shared.setCapabilities(forAccount: account, capabilities: capabilities)
+        let told = OSAllocatedUnfairLock(initialState: 0)
+
+        await RetrievedCapabilitiesActor.shared.whenRead(forAccount: account) { _ in told.withLock { $0 += 1 } }
+
+        #expect(told.withLock { $0 } == 1)
     }
 
     // MARK: - What the menu offers

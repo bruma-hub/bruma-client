@@ -16,13 +16,8 @@ extension FileProviderExtension {
             }
         }
 
-        Task { [remote] in
-            await RetrievedCapabilitiesActor.shared.whenRead(forAccount: account.ncKitAccount, note)
-            // Capabilities read before now are not read again for a while.
-            if let capabilities = await remote.currentCapabilities(account: account).capabilities {
-                note(capabilities)
-            }
-        }
+        // Nothing is asked of the server here. Every item handed to macOS reads the capabilities.
+        Task { await RetrievedCapabilitiesActor.shared.whenRead(forAccount: account.ncKitAccount, note) }
     }
 
     /// "Lock File" and "Unlock File" in Finder.

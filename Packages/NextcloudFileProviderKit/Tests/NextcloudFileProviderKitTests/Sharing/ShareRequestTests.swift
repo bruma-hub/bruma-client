@@ -26,6 +26,13 @@ private func ocs(_ data: String, status: Int = 200, message: String = "OK") -> D
     Data(#"{"ocs":{"meta":{"status":"\#(status == 200 ? "ok" : "failure")","statuscode":\#(status),"message":"\#(message)"},"data":\#(data)}}"#.utf8)
 }
 
+/// The capabilities of a server which allows sharing, with passwords and expiry enforced.
+private let sharingServer: DAVServerMock.Reply = {
+    let sharing = #"{"api_enabled":true,"default_permissions":31,"public":{"enabled":true,"password":{"enforced":true},"expire_date":{"enabled":true,"enforced":true,"days":7}},"sharee":{"minSearchStringLength":2}}"#
+    let body = #"{"ocs":{"meta":{"status":"ok","statuscode":200,"message":"OK"},"data":{"version":{"major":32,"minor":0,"micro":0},"capabilities":{"files_sharing":\#(sharing)}}}}"#
+    return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(body.utf8))
+}()
+
 private actor RecordingLog: FileProviderLogging {
     let debugLoggingEnabled = true
     let performanceLoggingEnabled = true
@@ -180,6 +187,16 @@ struct ShareRequestTests {
         #expect(!entries.contains { $0.contains("marker-4417") || $0.contains("Secret name") })
     }
 
+    @Test func aShortPasswordTheServerRepeatsStaysOutOfTheError() async throws {
+        let remote = answering(ocs("[]", status: 400, message: "Password 'k7+x' is too short"), status: 400)
+
+        let error = await #expect(throws: NSError.self) {
+            try await requests(remote).update("7", permissions: nil, password: .set(Secret("k7+x")), expiry: .keep)
+        }
+
+        #expect(error?.localizedDescription == "Your server refused the request.")
+    }
+
     // MARK: - On the wire
 
     @Test func aRequestCarriesTheCredentialsAndHidesThePasswordFromTheAddress() async throws {
@@ -293,9 +310,7 @@ struct ShareServiceTests {
         let sent = sent
         server.answer { request in
             if request.path.hasSuffix("/cloud/capabilities") {
-                let sharing = #"{"api_enabled":true,"default_permissions":31,"public":{"enabled":true,"password":{"enforced":true},"expire_date":{"enabled":true,"enforced":true,"days":7}},"sharee":{"minSearchStringLength":2}}"#
-                let body = #"{"ocs":{"meta":{"status":"ok","statuscode":200,"message":"OK"},"data":{"version":{"major":32,"minor":0,"micro":0},"capabilities":{"files_sharing":\#(sharing)}}}}"#
-                return .init(status: 200, headers: ["Content-Type": "application/json"], body: Data(body.utf8))
+                return sharingServer
             }
             guard request.path.contains("/files_sharing/") else { return nil }
             sent.withLock { $0.append("\(request.method) \(String(decoding: request.body, as: UTF8.self))") }
@@ -337,7 +352,10 @@ struct ShareServiceTests {
         defer { finish() }
         let mailed = #"{"id":"9","share_type":4,"uid_owner":"user","permissions":1,"share_with":"someone@example.com"}"#
         server.answer { request in
-            request.path.contains("/files_sharing/") ? .init(status: 200, body: ocs("[\(mailed),\(listedByAnother)]")) : nil
+            if request.path.hasSuffix("/cloud/capabilities") {
+                return sharingServer
+            }
+            return request.path.contains("/files_sharing/") ? .init(status: 200, body: ocs("[\(mailed),\(listedByAnother)]")) : nil
         }
 
         let data = try await service.sheetInfo(identifier: add("report"))

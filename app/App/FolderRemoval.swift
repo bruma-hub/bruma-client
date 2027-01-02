@@ -117,7 +117,10 @@ struct FolderRemover: Sendable {
         return try location.whileAccessing {
             let items: UnpreservedItems
             do {
-                items = try UnpreservedItems(in: location, isUnsent: copies == nil ? nil : isUnsent)
+                // Swift 6.3 fails to compile this as a conditional expression in the argument.
+                var unsent: ((URL) throws -> Bool)?
+                if copies != nil { unsent = isUnsent }
+                items = try UnpreservedItems(in: location, isUnsent: unsent)
             } catch let error as UnpreservedItems.Unreadable {
                 throw error.path.isEmpty
                     ? FolderRemovalError.folderUnreadable(name: location.lastPathComponent) : .unreadable(path: error.path)

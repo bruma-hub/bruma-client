@@ -109,9 +109,12 @@ actor RetrievedCapabilitiesActor: Sendable {
         readers[account]?(capabilities)
     }
 
-    /// Have `reader` told whenever the account's capabilities are read from now on. It replaces the one before.
+    /// Have `reader` told what was read of the account's capabilities, now and each time they are read again. It replaces the one before.
     func whenRead(forAccount account: String, _ reader: @escaping @Sendable (Capabilities) -> Void) {
         readers[account] = reader
+        if let known = data[account] {
+            reader(known.capabilities)
+        }
     }
 
     func reset() {

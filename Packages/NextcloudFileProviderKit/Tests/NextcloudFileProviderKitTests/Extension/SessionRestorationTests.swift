@@ -195,6 +195,13 @@ final class SessionRestorationTests: Sendable {
         return condition()
     }
 
+    /// The answer comes once the requests of the account have ended.
+    private func forget(_ provider: FileProviderExtension) async throws -> Bool? {
+        let (answers, answer) = AsyncStream<Bool>.makeStream()
+        provider.forgetSession { answer.yield($0) }
+        return try await nextTestValue(from: answers)
+    }
+
     private func replacing(user: String? = nil, id: String? = nil, serverUrl: String? = nil, password: String? = nil) -> Account {
         Account(
             user: user ?? account.username, id: id ?? account.id, serverUrl: serverUrl ?? account.serverUrl, password: password ?? account.password
@@ -224,7 +231,8 @@ final class SessionRestorationTests: Sendable {
 
         #expect(LoginKeychainFixture.password(service: id, account: account.username) == account.password)
         #expect(!"\(UserDefaults.standard.dictionaryRepresentation())".contains(account.password))
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let items = try #require(FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isDirectoryKey])?.allObjects as? [URL])
+        let files = try items.filter { try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory != true }
         #expect(!files.isEmpty)
         for file in files {
             #expect(try Data(contentsOf: file).range(of: Data(account.password.utf8)) == nil, "\(file.lastPathComponent)")
@@ -703,10 +711,7 @@ final class SessionRestorationTests: Sendable {
         let database = try #require(provider.dbManager)
         provider.failureLog.record(NSFileProviderError(.serverUnreachable), of: .init(kind: .create, item: .init("new"), parent: .rootContainer, name: "private.txt"))
 
-        var forgotten: Bool?
-        provider.forgetSession { forgotten = $0 }
-
-        #expect(forgotten == true)
+        #expect(try await forget(provider) == true)
         #expect(LoginKeychainFixture.count(service: id) == 0)
         #expect(provider.ncAccount == nil)
         #expect(try database.openFailures().totalCount == 1)
@@ -720,9 +725,7 @@ final class SessionRestorationTests: Sendable {
             defer { provider.invalidate() }
             _ = try await provider.awaitAccount()
             #expect(provider.dbManager != nil)
-            var forgotten: Bool?
-            provider.forgetSession { forgotten = $0 }
-            #expect(forgotten == true)
+            #expect(try await forget(provider) == true)
         }
         try removeDatabase()
 

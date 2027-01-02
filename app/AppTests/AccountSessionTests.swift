@@ -86,7 +86,7 @@ struct AccountSessionTests {
         try engine.whileAnswering = { for await _ in answered { break } }
         var passes = 0
         while try engine.configured.count == 1, passes < 10 {
-            await world.clock.pass()
+            await world.clock.pass { (try? engine.configured.count) == 2 }
             passes += 1
         }
         #expect(try engine.configured.count == 2)

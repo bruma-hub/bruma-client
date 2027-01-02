@@ -3,18 +3,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Fails if a binary of the built app loads a library that is neither part of macOS nor inside the bundle, or, unless the
 # build is unsigned, if a binary is not validly signed by the app's team or an executable lacks library validation:
-# check-bundle.sh [--unsigned] <app>
+# check-bundle.sh [--unsigned | --release] <app>. With --release it also fails unless every binary is signed with a
+# Developer ID and a secure timestamp and holds both architectures, and no executable has get-task-allow.
 set -eu
 
 unsigned=
-if [ "${1:-}" = --unsigned ]; then unsigned=1; shift; fi
+release=
+case ${1:-} in
+--unsigned) unsigned=1; shift ;;
+--release) release=1; shift ;;
+esac
 
 # A tool that fails or says something unexpected ends the check at once: nothing may pass because it was not read.
 die() {
     echo "error: $*" >&2
     exit 1
 }
-[ $# -eq 1 ] || die "one app expected, got $#: check-bundle.sh [--unsigned] <app>"
+[ $# -eq 1 ] || die "one app expected, got $#: check-bundle.sh [--unsigned | --release] <app>"
 app=$(realpath "$1") || die "realpath failed on $1"
 work=$(mktemp -d) || die "mktemp failed"
 trap 'rm -rf "$work"' EXIT
@@ -97,6 +102,21 @@ check_hardening() { # <main executable>
     case $entitlements in
     *com.apple.security.cs.disable-library-validation*) fail "${1#"$app"/} turns library validation off" ;;
     esac
+    if [ -n "$release" ]; then
+        case $entitlements in
+        *com.apple.security.get-task-allow*) fail "${1#"$app"/} has get-task-allow" ;;
+        esac
+    fi
+}
+# What notarization and both kinds of Mac need of a binary whose signature is in $signature.
+check_release() { # <binary>
+    case $signature in *'Authority=Developer ID Application:'*) ;; *) fail "${1#"$app"/} is not signed with a Developer ID Application certificate" ;; esac
+    case $signature in *'
+Timestamp='*) ;; *) fail "${1#"$app"/} is signed without a secure timestamp" ;; esac
+    archs=$(lipo -archs "$1") || die "lipo failed on $1"
+    for arch in arm64 x86_64; do
+        case " $archs " in *" $arch "*) ;; *) fail "${1#"$app"/} does not hold $arch" ;; esac
+    done
 }
 
 find "$app" -type d \( -name '*.app' -o -name '*.appex' -o -name '*.xpc' \) >"$work/bundles" || die "find failed in $app"
@@ -145,6 +165,12 @@ while IFS= read -r binary; do
         else
             read_signature "$binary"
             [ "$team" = "$app_team" ] || fail "${binary#"$app"/} is not signed by the app's team"
+            if [ -n "$release" ]; then
+                check_release "$binary"
+                # A helper that is no bundle is an executable too.
+                kind=$(file -b "$binary") || die "file failed on $binary"
+                case $kind in *executable*) check_hardening "$binary" ;; esac
+            fi
         fi
     fi
 done <"$work/binaries"

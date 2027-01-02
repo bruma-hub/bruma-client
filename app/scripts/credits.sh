@@ -40,6 +40,7 @@ HEAD
         component "$name" MIT
         cat "$checkouts/$name/LICENSE"
     done
+    # An updater, once the app has one, is listed here with the libraries it includes.
     component realm-swift Apache-2.0
     cat "$checkouts/realm-swift/LICENSE"
     component realm-core 'Apache-2.0, and the libraries it includes'

@@ -193,7 +193,8 @@ struct PauseTests {
 
     private func pauseAndResume() async {
         model.setPaused(true)
-        _ = await eventually { model.sessions.allSatisfy(\.isPaused) }
+        // Only a connected engine can confirm the pause.
+        _ = await eventually { model.sessions.allSatisfy { $0.isPaused || !$0.isConnected || !$0.isFolderEnabled } }
         model.setPaused(false)
     }
 

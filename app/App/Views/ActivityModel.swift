@@ -40,6 +40,7 @@ import Observation
             account.onlyHere = lists[session.id]?.onlyHere ?? []
             account.isServerAvailable = session.isConnected && status.serverError == nil
             account.isWaitingForServer = status.isWaitingForServer
+            account.isPaused = status.isPaused
             account.isPasswordUnsaved = session.isPasswordUnsaved
             account.databaseProblem = session.databaseProblem
             account.databaseLosses = session.databaseLosses

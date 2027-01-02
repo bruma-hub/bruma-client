@@ -273,16 +273,20 @@ extension FilesDatabaseManager {
                 .fetchAll(db)
             let states = StoreIdentityRecord.RemoteChanges.self
             let state = try StoreIdentityRecord.fetchOne(db)?.remoteChanges
+            let total = try OpenFailureRecord.fetchCount(db)
+            let listed = Set(records.map(\.itemIdentifier))
+            let unlistedWaiting = total > records.count ? try String.fetchAll(db, sql: Self.itemsWaitingForServer).filter { !listed.contains($0) } : []
             return try OpenFailureList(
                 failures: records.map(OpenFailure.init),
-                totalCount: OpenFailureRecord.fetchCount(db),
+                totalCount: total,
                 hasReadRemoteChanges: state == states.read.rawValue,
                 isAwaitingImport: [states.replaced.rawValue, states.importing.rawValue].contains(state),
                 hasKeptItems: kept.hasKeptItems,
                 isListingKeptItems: kept.isListing,
                 missingKeptFiles: kept.missingFiles.count,
                 hasUnreadableKeptFolders: kept.hasUnreadableFolders,
-                itemCount: Int.fetchOne(db, sql: "SELECT COUNT(*) FROM (\(Self.countedItems))") ?? 0
+                itemCount: Int.fetchOne(db, sql: "SELECT COUNT(*) FROM (\(Self.countedItems))") ?? 0,
+                unlistedWaitingForServer: unlistedWaiting
             )
         }
     }
@@ -290,6 +294,14 @@ extension FilesDatabaseManager {
     /// A download which failed and can still succeed by waiting, as the app lists them.
     static let isWaitingDownload = """
     operation = \(SyncOperationKind.fetch.rawValue) AND kind IN (\([SyncFailureKind.serverUnreachable, .temporary, .diskFull, .signInRequired].map { "\($0.rawValue)" }.joined(separator: ",")))
+    """
+
+    /// The counted items of which nothing failed for another reason, and about which no question is open.
+    private static let itemsWaitingForServer = """
+    SELECT itemIdentifier FROM openFailure WHERE operation NOT IN (\(SyncOperationKind.enumerate.rawValue), \(SyncOperationKind.scan.rawValue))
+    GROUP BY itemIdentifier HAVING MIN(kind = \(SyncFailureKind.serverUnreachable.rawValue)) = 1
+    EXCEPT SELECT itemIdentifier FROM versionQuestion
+    EXCEPT SELECT itemIdentifier FROM pendingDecision WHERE state IN (\(PendingDecisionRecord.State.cancelling.rawValue), \(PendingDecisionRecord.State.cancellingSent.rawValue), \(PendingDecisionRecord.State.cancellingBeforeImport.rawValue))
     """
 
     /// Each item once: what is not synced, apart from what could only not be read, and what a question about versions is about.

@@ -5,6 +5,7 @@ import ClientCore
 import FileProvider
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 
 /// The state of accounts as the user sees it.
 @MainActor @Suite("Sync status", .timeLimit(.minutes(1)))
@@ -779,6 +780,7 @@ struct FailedItemTests {
         let parentItemIdentifier = NSFileProviderItemIdentifier.rootContainer
         let filename: String
         let uploadingError, downloadingError: (any Error)?
+        var contentType = UTType.data
 
         init(_ name: String, uploading: (any Error)? = nil, downloading: (any Error)? = nil) {
             itemIdentifier = .init(name)
@@ -818,6 +820,18 @@ struct FailedItemTests {
         let failed = try await DomainService.failedItems(from: pages)
         #expect(failed.map(\.name) == ["up", "down"])
         #expect(failed.map(\.error.code) == [-1003, -1004])
+    }
+
+    @Test func allThatWaitsIsNamedAndFoldersAreToldApart() async throws {
+        let folder = Item("folder")
+        folder.contentType = .folder
+        let pages = Pages([
+            [folder, Item("file")],
+            [Item("failed", uploading: NSFileProviderError(.serverUnreachable)), Item("kept", uploading: NSFileProviderError(.excludedFromSync))],
+        ])
+        let list = try await DomainService.pendingList(from: pages)
+        #expect(list.waiting == ["folder", "file", "failed"])
+        #expect(list.folders == ["folder"])
     }
 
     @Test func pathsAreBelowTheFolderAndAMissingAnswerIsNotWaitedForTwice() async {

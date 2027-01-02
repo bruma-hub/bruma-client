@@ -19,7 +19,7 @@ extension Enumerator {
             if failure.kind == SyncFailureKind.neverDownloaded.rawValue, dbManager.itemMetadata(ocId: failure.itemIdentifier)?.isTrashed == true {
                 continue
             }
-            guard scanLimits.now() < deadline, !Task.isCancelled else { return }
+            guard scanLimits.now() < deadline, !isPaused(), !Task.isCancelled else { return }
             let operation = SyncOperation(kind: .enumerate, item: .init(failure.itemIdentifier))
             var readError: (any Error)?
             do {

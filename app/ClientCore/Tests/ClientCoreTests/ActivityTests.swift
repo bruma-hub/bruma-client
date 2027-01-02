@@ -141,6 +141,13 @@ struct ActivityTests {
         #expect(rows { $0.problems = [problem]; $0.isWaitingForServer = true }.map(\.section) == [.waiting])
     }
 
+    @Test func aChangeHeldByAPauseWaitsAndIsNoError() {
+        let problem = SyncProblem(path: "a", name: "a", reason: "unreachable", waitsForServer: true, itemIdentifier: "1")
+        let list = rows { $0.problems = [problem]; $0.isPaused = true }
+        #expect(list.map(\.section) == [.waiting])
+        #expect(list.map(\.detail) == ["Syncing is paused"])
+    }
+
     @Test func aDownloadThatWaitsForTheServerSaysSo() {
         let list = rows {
             $0.queue = [QueueItem(id: "1", name: "a", path: "a", state: .waiting(since: date))]

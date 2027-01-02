@@ -50,15 +50,18 @@ struct UnknownItemFixture {
     let provider: FileProviderExtension
     /// By which the extension waits for a server that limits requests.
     let clock: TestClock
+    /// Where the pause is saved. A test which pauses gives a suite of its own.
+    nonisolated(unsafe) let globalDefaults: UserDefaults
     let edit = Data("local edit".utf8)
 
-    init(offersTrash: Bool = false, locks: Bool = false, chunkSize: Int? = nil) {
+    init(offersTrash: Bool = false, locks: Bool = false, chunkSize: Int? = nil, globalDefaults: UserDefaults = .standard) {
+        self.globalDefaults = globalDefaults
         server = DAVServerMock(features: .init(trash: offersTrash, locks: locks, chunkSize: chunkSize))
         manager = DatabaseTestSuites.makeManager(account: server.account)
         let clock = TestClock()
         self.clock = clock
         provider = FileProviderExtension(
-            domain: .init(identifier: .init(UUID().uuidString), displayName: "Test"), ncKit: server.kit, rateLimit: RateLimit(now: { clock.now })
+            domain: .init(identifier: .init(UUID().uuidString), displayName: "Test"), ncKit: server.kit, globalDefaults: globalDefaults, rateLimit: RateLimit(now: { clock.now })
         )
         provider.ncAccount = server.account
         provider.dbManager = manager
@@ -82,8 +85,9 @@ struct UnknownItemFixture {
         )
         let clock = previous.clock
         self.clock = clock
+        globalDefaults = previous.globalDefaults
         provider = FileProviderExtension(
-            domain: .init(identifier: .init(UUID().uuidString), displayName: "Test"), ncKit: server.kit, rateLimit: RateLimit(now: { clock.now })
+            domain: .init(identifier: .init(UUID().uuidString), displayName: "Test"), ncKit: server.kit, globalDefaults: globalDefaults, rateLimit: RateLimit(now: { clock.now })
         )
         provider.ncAccount = server.account
         provider.dbManager = manager

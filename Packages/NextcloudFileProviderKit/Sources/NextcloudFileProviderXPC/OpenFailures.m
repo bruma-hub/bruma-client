@@ -110,6 +110,28 @@
                 missingKeptFiles:(NSInteger)missingKeptFiles
         hasUnreadableKeptFolders:(BOOL)hasUnreadableKeptFolders
                        itemCount:(NSInteger)itemCount {
+    return [self initWithFailures:failures
+                       totalCount:totalCount
+             hasReadRemoteChanges:hasReadRemoteChanges
+                 isAwaitingImport:isAwaitingImport
+                     hasKeptItems:hasKeptItems
+               isListingKeptItems:isListingKeptItems
+                 missingKeptFiles:missingKeptFiles
+         hasUnreadableKeptFolders:hasUnreadableKeptFolders
+                        itemCount:itemCount
+         unlistedWaitingForServer:@[]];
+}
+
+- (instancetype)initWithFailures:(NSArray<OpenFailure *> *)failures
+                      totalCount:(NSInteger)totalCount
+            hasReadRemoteChanges:(BOOL)hasReadRemoteChanges
+                isAwaitingImport:(BOOL)isAwaitingImport
+                    hasKeptItems:(BOOL)hasKeptItems
+              isListingKeptItems:(BOOL)isListingKeptItems
+                missingKeptFiles:(NSInteger)missingKeptFiles
+        hasUnreadableKeptFolders:(BOOL)hasUnreadableKeptFolders
+                       itemCount:(NSInteger)itemCount
+        unlistedWaitingForServer:(NSArray<NSString *> *)unlistedWaitingForServer {
     self = [super init];
     if (self) {
         _failures = [failures copy];
@@ -121,6 +143,7 @@
         _missingKeptFiles = missingKeptFiles;
         _hasUnreadableKeptFolders = hasUnreadableKeptFolders;
         _itemCount = itemCount;
+        _unlistedWaitingForServer = [unlistedWaitingForServer copy];
     }
     return self;
 }
@@ -138,7 +161,8 @@
                isListingKeptItems:[coder decodeBoolForKey:@"isListingKeptItems"]
                  missingKeptFiles:[coder decodeIntegerForKey:@"missingKeptFiles"]
          hasUnreadableKeptFolders:[coder decodeBoolForKey:@"hasUnreadableKeptFolders"]
-                        itemCount:[coder containsValueForKey:@"itemCount"] ? [coder decodeIntegerForKey:@"itemCount"] : -1];
+                        itemCount:[coder containsValueForKey:@"itemCount"] ? [coder decodeIntegerForKey:@"itemCount"] : -1
+         unlistedWaitingForServer:[coder decodeArrayOfObjectsOfClass:NSString.class forKey:@"unlistedWaitingForServer"] ?: @[]];
 }
 
 - (void)encodeWithCoder:(NSCoder *)coder {
@@ -151,6 +175,7 @@
     [coder encodeInteger:self.missingKeptFiles forKey:@"missingKeptFiles"];
     [coder encodeBool:self.hasUnreadableKeptFolders forKey:@"hasUnreadableKeptFolders"];
     [coder encodeInteger:self.itemCount forKey:@"itemCount"];
+    [coder encodeObject:self.unlistedWaitingForServer forKey:@"unlistedWaitingForServer"];
 }
 
 @end

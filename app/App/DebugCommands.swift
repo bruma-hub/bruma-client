@@ -6,12 +6,13 @@
     import ClientCore
 
     /// Command line for tests: `--status` and `--remove-account` act through the running app, if there is one, and
-    /// `--pending`, `--cancel`, `--upload`, `--answer` and `--answer-database` need it.
+    /// `--pending`, `--cancel`, `--upload`, `--answer`, `--answer-database`, `--pause` and `--resume` need it.
     enum DebugCommand: Codable {
         case addAccount(server: String, login: String)
         case removeAccount(Account.ID)
         case status
         case pending
+        case pause, resume
         case cancel(item: String, account: Account.ID)
         case upload(item: String, account: Account.ID)
         case answer(item: String, revision: Int, choice: Question.Choice, account: Account.ID)
@@ -37,6 +38,10 @@
                     self = .status
                 case "--pending":
                     self = .pending
+                case "--pause":
+                    self = .pause
+                case "--resume":
+                    self = .resume
                 case "--cancel":
                     guard arguments.count == 4, let id = UUID(uuidString: arguments[2]) else {
                         Self.exitWithUsage("--cancel <account id> <item id>, both from --pending")
@@ -99,7 +104,7 @@
                 case .status:
                     if Self.isAppRunning { return try await DebugRequests.send(self) }
                     return try await Self.savedStatus()
-                case .pending, .cancel, .upload, .answer, .answerDatabase:
+                case .pending, .pause, .resume, .cancel, .upload, .answer, .answerDatabase:
                     guard Self.isAppRunning else { throw Failure(description: "open the app first") }
                     return try await DebugRequests.send(self)
             }
@@ -131,6 +136,12 @@
                 throw Failure(description: model.startupProblem ?? "no account has this ID")
             }
             return session
+        }
+
+        /// `--status` says when the engines have answered.
+        @MainActor static func setPaused(_ paused: Bool, of model: AppModel) -> String {
+            model.setPaused(paused)
+            return paused ? "pausing" : "resuming"
         }
 
         // MARK: - Queue
@@ -280,6 +291,8 @@
             var excluded: [String: String]?
             /// Nil without the app.
             var push: Bool?
+            /// Whether the engine holds changes back; nil without the app.
+            var paused: Bool?
         }
 
         @MainActor static func status(of model: AppModel) async throws -> String {
@@ -291,7 +304,7 @@
                     enabled: session.isFolderEnabled, connected: session.isConnected,
                     state: String(describing: SyncState.of(session.status)),
                     excluded: Dictionary(uniqueKeysWithValues: session.excludedItems.map { ($0.path, $0.reason) }),
-                    push: await session.hasPush
+                    push: await session.hasPush, paused: session.isPaused
                 ))
             }
             return try json(statuses)
@@ -355,6 +368,8 @@
                             case .status: try await DebugCommand.status(of: model)
                             case let .removeAccount(id): try await DebugCommand.removeAccount(id, from: model)
                             case .pending: try await DebugCommand.pending(of: model)
+                            case .pause: DebugCommand.setPaused(true, of: model)
+                            case .resume: DebugCommand.setPaused(false, of: model)
                             case let .cancel(item, account): try await DebugCommand.cancel(item, account: account, of: model)
                             case let .upload(item, account): try await DebugCommand.upload(item, account: account, of: model)
                             case let .answer(item, revision, choice, account):

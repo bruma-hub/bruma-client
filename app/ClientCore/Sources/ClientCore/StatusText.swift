@@ -23,6 +23,8 @@ public enum StatusText {
         public var serverNote: String?
         /// How many kept files are still missing, and that this is being checked while there is no count.
         public var downloadsNote, checkingNote: String?
+        /// While paused, how many files wait in all accounts; nil if that is not known.
+        public var filesWaiting: Int?
         public var lastChange: Date?
         var isOneAccountOfSeveral = false
 
@@ -52,6 +54,13 @@ public enum StatusText {
                 about.server = silent.server
                 about.isOneAccountOfSeveral = accounts.count > 1
                 serverNote = StatusText.detail(silent.state, progress: nil, context: about)
+            }
+            let paused = accounts.filter(\.status.isPaused)
+            if !paused.isEmpty {
+                isEverythingElseSynced = false
+                serverNote = "Syncing is paused"
+                let counts = paused.compactMap(\.status.filesWaiting)
+                if counts.count == paused.count { filesWaiting = counts.reduce(0, +) }
             }
             let kept = accounts.compactMap(\.status.kept)
             downloadsNote = Self.note(kept)
@@ -100,6 +109,8 @@ public enum StatusText {
                     title: count.map { $0 == 1 ? "1 Item Not Synced" : "\($0) Items Not Synced" } ?? "Some Items Not Synced",
                     menuBarSymbol: "exclamationmark.triangle", rowSymbol: warning, tint: .yellow
                 )
+            case .paused:
+                Look(title: "Syncing Paused", menuBarSymbol: "pause.circle", rowSymbol: "pause.circle.fill", tint: .secondary)
             case .offline:
                 Look(title: "Offline", menuBarSymbol: "wifi.slash", rowSymbol: "wifi.slash", tint: .secondary)
             case .serverUnavailable:
@@ -189,6 +200,9 @@ public enum StatusText {
                 return context.databaseText
             case .waitingForMacOS:
                 return lines("macOS has not read the folder again. Changes on this Mac and on the server can wait for that.", kept)
+            case .paused:
+                guard let count = context.filesWaiting, count > 0 else { return nil }
+                return "\(grouped(count)) \(count == 1 ? "file" : "files") waiting"
             case .serverUnavailable:
                 return context.server.map { "\($0) is not responding" }
             case .serverThrottling:

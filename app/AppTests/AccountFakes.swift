@@ -635,7 +635,25 @@ final class SavedDeletionWarning: Sendable {
 
     func isAlive() async -> Bool { isLinked && isAnswering }
 
+    /// The pauses and resumes the engine confirmed, in order.
+    private(set) var syncPauses: [Bool] = []
+    /// A pause or resume is not answered.
+    var refusesToPause = false
+
+    /// As when the extension ended while nothing was listening.
+    func loseLink() { isLinked = false }
+
+    func setSyncPaused(_ paused: Bool) async throws {
+        guard isLinked else { throw EngineError.notConnected }
+        if refusesToPause { throw Refused() }
+        // Only what changes something, as every connection sends the choice.
+        if paused != (syncPauses.last ?? false) { journal.note(paused ? "pause" : "resume") }
+        syncPauses.append(paused)
+    }
+
     func signalChanges() async -> Bool {
+        // Only where the order with a pause matters.
+        if syncPauses.contains(true) { journal.note("signal") }
         signals += 1
         return canSignal
     }
@@ -656,7 +674,7 @@ final class SavedDeletionWarning: Sendable {
             EngineReport(
                 problems: $0.problems, waitingDownloads: $0.waitingDownloads, questions: openQuestions ?? [], onlyHere: canceledUploads, total: $0.total,
                 hasReadRemoteChanges: $0.hasReadRemoteChanges, isAwaitingImport: $0.isAwaitingImport, itemCount: $0.itemCount,
-                unlistedQuestions: $0.unlistedQuestions, unlistedWaiting: $0.unlistedWaiting
+                unlistedQuestions: $0.unlistedQuestions, unlistedWaiting: $0.unlistedWaiting, unlistedWaitingForServer: $0.unlistedWaitingForServer
             )
         } : nil
         await whileListing?()
@@ -950,6 +968,8 @@ final class SavedDeletionWarning: Sendable {
     var seenShares: SeenShares { SeenShares(fileURL: directory.appending(path: "SeenShares.json")) }
     let push = FakePush()
     let savedKeepsChanges = SavedKeepsChanges()
+    var isSavedPaused = false
+    var now = Date(timeIntervalSinceReferenceDate: 0)
     var keepsChangesOnWipe: Bool {
         get { savedKeepsChanges.value }
         set { savedKeepsChanges.value = newValue }
@@ -1014,7 +1034,9 @@ final class SavedDeletionWarning: Sendable {
             sleepForPush: { [pushClock] in await pushClock.sleep($0) }, pushJitter: { 1 },
             seenShares: seenShares, notifier: notifier,
             sleepBetweenShareSearches: { [shareClock] in await shareClock.sleep($0) },
-            sleepBeforeLookingAgain: { [lookClock] in await lookClock.sleep($0) }
+            sleepBeforeLookingAgain: { [lookClock] in await lookClock.sleep($0) },
+            savedIsPaused: { [self] in isSavedPaused }, saveIsPaused: { [self] in isSavedPaused = $0 },
+            now: { [self] in now }
         )
     }
 

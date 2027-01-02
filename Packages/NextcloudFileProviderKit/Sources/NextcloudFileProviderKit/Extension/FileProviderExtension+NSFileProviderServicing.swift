@@ -13,7 +13,7 @@ let AuthenticationTimeouts: [UInt64] = [ // Have progressively longer timeouts t
 extension FileProviderExtension: NSFileProviderServicing {
     public func supportedServiceSources(for _: NSFileProviderItemIdentifier, completionHandler: @escaping ([NSFileProviderServiceSource]?, Error?) -> Void) -> Progress {
         logger.debug("Serving supported service sources...")
-        completionHandler([self], nil)
+        completionHandler([self, FPUIExtensionServiceSource(fpExtension: self)], nil)
         let progress = Progress()
 
         // The framework's `cancellationHandler` is typed `@Sendable` but `completionHandler` is

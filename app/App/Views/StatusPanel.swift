@@ -13,6 +13,7 @@ struct PanelActions {
     var openFinder: () -> Void = {}
     var askMacOSAgain: () -> Void = {}
     var openSyncStatus: () -> Void = {}
+    var togglePause: () -> Void = {}
     /// With the account to show, if one was asked for.
     var openSettings: (UUID?) -> Void = { _ in }
     var reportProblem: () -> Void = {}
@@ -139,6 +140,9 @@ struct StatusPanel<Activity: View>: View {
             Divider()
         }
         Button("Open Sync Status Window", action: actions.openSyncStatus)
+        if !content.accounts.isEmpty {
+            Button(content.isPaused ? "Resume Syncing" : "Pause Syncing", action: actions.togglePause)
+        }
         Button("Report a Problem…", action: actions.reportProblem)
         Divider()
         Button("About \(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "")", action: actions.about)

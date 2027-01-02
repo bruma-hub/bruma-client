@@ -46,6 +46,8 @@ extension NSFileProviderService: EngineService {}
     func items(countedAmong identifiers: [String]) async -> Set<String>?
     /// The next list of questions is the next page of a long one.
     func showNextQuestions() async throws
+    /// Returns once it is in effect.
+    func setSyncPaused(_ paused: Bool) async throws
     /// Starts nothing in the engine.
     func reportFacts() async throws -> EngineFacts
     func runningDownloads() async throws -> [QueueItem]
@@ -284,6 +286,12 @@ extension NSFileProviderService: EngineService {}
         } catch {
             logger.error("The engine did not tell which items are not synced: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
             return nil
+        }
+    }
+
+    func setSyncPaused(_ paused: Bool) async throws {
+        try await ask(within: requestLimit) { service, reply in
+            service.setSyncPaused(paused) { reply.finish(.success(())) }
         }
     }
 
@@ -597,9 +605,15 @@ extension EngineReport {
                 : list.missingKeptFiles > 0 ? .missing(list.missingKeptFiles) : .complete,
             itemCount: list.itemCount,
             unlistedQuestions: max(0, actions.map { $0.questionCount - $0.questions.count } ?? 0),
-            unlistedWaiting: max(0, actions.map { $0.waitingItemCount - sentWaiting.count } ?? 0)
+            unlistedWaiting: max(0, actions.map { $0.waitingItemCount - sentWaiting.count } ?? 0),
+            unlistedWaitingForServer: Set(list.unlistedWaitingForServer)
         )
     }
+}
+
+extension EngineFacts {
+    /// What a pause holds back is no failure.
+    var withoutHeldFailures: EngineFacts { withoutFailures(Self.name(of: .serverUnreachable)) }
 }
 
 private extension EngineFacts {
@@ -613,6 +627,7 @@ private extension EngineFacts {
             },
             total: list?.totalCount ?? 0, serverVersion: serverVersion
         )
+        unlistedWaitingForServer = list?.unlistedWaitingForServer.count ?? 0
     }
 
     static func name(of operation: SyncOperationKind) -> String {

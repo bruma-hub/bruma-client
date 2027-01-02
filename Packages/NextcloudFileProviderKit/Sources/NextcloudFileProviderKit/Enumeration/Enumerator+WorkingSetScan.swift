@@ -390,7 +390,8 @@ extension Enumerator {
         // next pass descends to this point again and skips what this one completed. The budget is checked before
         // waiting for a slot and again once it is granted, which can be long after, when the listings ahead of this
         // one in the whole pass are done.
-        let budgetIsSpent = { [deadline = state.deadline, now = scanLimits.now] in !startsChainBelowParent && now() >= deadline }
+        // A pause ends the pass like its budget does, and also the chain.
+        let budgetIsSpent = { [deadline = state.deadline, now = scanLimits.now, isPaused] in isPaused() || !startsChainBelowParent && now() >= deadline }
         var spent = budgetIsSpent()
         if !spent {
             scanLimits.willAwaitListing(remotePath)

@@ -410,8 +410,10 @@ import OSLog
         insertErrorAction(actionId)
     }
 
-    func completeSyncAction(_ actionId: UUID, error: Error?) {
-        if error == nil || (error as? CocoaError)?.code == .userCancelled || error.map(ErrorPolicy.isCancelledUpload) == true {
+    func completeSyncAction(_ actionId: UUID, error: Error?, by server: ServerAccess? = nil) {
+        // What a pause holds back is not a failure of the synchronization.
+        let isHeld = server?.isHeld == true && (error as? NSFileProviderError)?.code == .serverUnreachable
+        if error == nil || isHeld || (error as? CocoaError)?.code == .userCancelled || error.map(ErrorPolicy.isCancelledUpload) == true {
             removeSyncAction(actionId)
         } else {
             insertErrorAction(actionId)
@@ -470,9 +472,8 @@ import OSLog
         let operation = SyncOperation(kind: .fetch, item: itemIdentifier)
         guard !blockSync else {
             logger.info("Not fetching contents of item because synchronization is blocked.", [.item: itemIdentifier])
-            let error = NSFileProviderError(.serverUnreachable)
-            failureLog.record(error, of: operation)
-            completionHandler(nil, nil, error)
+            // Not recorded: macOS does not ask again for a download, so it would stay listed.
+            completionHandler(nil, nil, NSFileProviderError(.serverUnreachable))
 
             return Progress()
         }
@@ -497,7 +498,10 @@ import OSLog
             let (localUrl, updatedItem, error) = await NetworkOperationCancellation(log: log).run(progress: progress) { cancellation in
                 await self.performFetchContents(for: itemIdentifier, progress: progress, cancellation: cancellation)
             }
-            failureLog.record(error, of: operation)
+            // A download which the pause canceled is not one the user canceled.
+            let isHeld = runningOperations.wasHeld(operation) && error != nil
+            let answer = isHeld ? NSFileProviderError(.serverUnreachable) : error
+            if !isHeld { failureLog.record(error, of: operation) }
             runningOperations.end(operation)
             if error == nil, let updatedItem, let ncAccount {
                 noteDownload(of: updatedItem, account: ncAccount)
@@ -505,12 +509,12 @@ import OSLog
             if (error as? NSFileProviderError)?.code == .noSuchItem {
                 contentsReads.withLock { if $0[itemIdentifier] == .running { $0[itemIdentifier] = .confirmedMissing } }
             }
-            if error == nil || (error as? CocoaError)?.code == .userCancelled {
+            if error == nil || isHeld || (error as? CocoaError)?.code == .userCancelled {
                 removeSyncAction(actionId)
             } else {
                 insertErrorAction(actionId)
             }
-            completionHandler(localUrl, updatedItem, error)
+            completionHandler(localUrl, updatedItem, answer)
         }
 
         return progress
@@ -680,7 +684,7 @@ import OSLog
         if let fileProviderError = error as? NSFileProviderError, fileProviderError.code == .excludedFromSync {
             removeSyncAction(actionId)
         } else {
-            completeSyncAction(actionId, error: error)
+            completeSyncAction(actionId, error: error, by: change.server)
         }
 
         logger.debug("Calling item creation completion handler.", [.item: item?.itemIdentifier, .name: item?.filename, .error: error])
@@ -775,7 +779,7 @@ import OSLog
                 return
             }
             if let cancelled = await answerToCancelled(reaction, item, change, baseVersion: baseVersion, fields: changedFields, ignoredFiles: ignoredFiles, in: dbManager) {
-                completeSyncAction(actionId, error: cancelled.error)
+                completeSyncAction(actionId, error: cancelled.error, by: change.server)
                 completionHandler(cancelled.item ?? item, cancelled.pending, false, cancelled.error)
                 if reaction == .giveBack, cancelled.error == nil { endCancelledDeletion(ofItem: identifier, in: dbManager) }
                 return
@@ -805,7 +809,7 @@ import OSLog
                     {
                         logger.info("An earlier attempt uploaded the edit.", [.item: identifier])
                         let error = await conclude(change, with: nil, in: dbManager)
-                        completeSyncAction(actionId, error: error)
+                        completeSyncAction(actionId, error: error, by: change.server)
                         let stillPendingFields = Self.locationFields(of: offeredFields, requestedFor: item, missingIn: uploaded)
                         await MainActor.run {
                             // The server can have another version since.
@@ -835,7 +839,7 @@ import OSLog
             } catch let resolutionError {
                 logger.error("Could not resolve the item for modification.", [.item: identifier, .error: resolutionError])
                 let error = await conclude(change, with: resolutionError, keepsPermission: mustFindEarlierUpload, in: dbManager)
-                completeSyncAction(actionId, error: error)
+                completeSyncAction(actionId, error: error, by: change.server)
                 completionHandler(item, [], false, error)
                 return
             }
@@ -871,7 +875,7 @@ import OSLog
             }
 
             let error = await conclude(change, with: modificationError, isInItem: !keepsBothVersions, in: dbManager)
-            completeSyncAction(actionId, error: error)
+            completeSyncAction(actionId, error: error, by: change.server)
 
             var stillPendingFields = Self.pendingConflictCopyLocationFields(
                 changedFields: changedFields,
@@ -1041,17 +1045,14 @@ import OSLog
             }
 
             logger.debug("Found item for identifier.", [.item: identifier, .name: item.filename])
-            let error = await item.delete(options: options, domain: domain, deletedVersion: baseVersion.contentVersion, progress: progress, ignoredFiles: ignoredFiles, dbManager: dbManager, changeNotifier: self)
+            var error = await item.delete(options: options, domain: domain, deletedVersion: baseVersion.contentVersion, progress: progress, ignoredFiles: ignoredFiles, dbManager: dbManager, changeNotifier: self)
+            let isHeld = isHeld(error, by: server)
+            if isHeld { error = NSFileProviderError(.serverUnreachable) }
 
             var concluded = operation
             concluded.mayBeDone = server.evidence.hasUnansweredWrite
             concludeDeletion(concluded, with: error, in: dbManager)
-            if error != nil {
-                insertErrorAction(actionId)
-                signalEnumerator(completionHandler: { _ in })
-            } else {
-                removeSyncAction(actionId)
-            }
+            completeSyncAction(actionId, error: error, by: server)
 
             progress.completedUnitCount = 1
             logger.debug("Calling item deletion completion handler.", [.item: identifier, .name: item.filename, .error: error])
@@ -1063,9 +1064,11 @@ import OSLog
     public func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier, request _: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
         let operation = SyncOperation(kind: .enumerate, item: containerItemIdentifier)
         do {
-            return try FailureRecordingEnumerator(makeEnumerator(for: containerItemIdentifier)) { [failureLog] in failureLog.record($0, of: operation) }
+            return try FailureRecordingEnumerator(makeEnumerator(for: containerItemIdentifier)) { [failureLog] in
+                if !PausedRead.isRefusal($0) { failureLog.record($0, of: operation) }
+            }
         } catch {
-            failureLog.record(error, of: operation)
+            if !PausedRead.isRefusal(error) { failureLog.record(error, of: operation) }
             throw error
         }
     }
@@ -1078,7 +1081,7 @@ import OSLog
         // It has to be an error rather than an enumerator which reports nothing. An empty but successful enumeration tells the framework that the container is empty, which for a replicated extension is an instruction to delete every child of it from disk. Failing loses nothing; succeeding emptily loses the user's files.
         guard !blockSync else {
             logger.info("Not providing enumerator for item because synchronization is blocked.", [.item: containerItemIdentifier])
-            throw NSFileProviderError(.serverUnreachable)
+            throw PausedRead.error
         }
 
         waitForRestoration()
@@ -1093,6 +1096,7 @@ import OSLog
             throw unavailableError
         }
 
+        let isPaused: @Sendable () -> Bool = { [weak self] in self?.blockSync ?? false }
         let makeEnumerator: @Sendable () throws -> Enumerator = { [remote, domain, log] in
             try Enumerator(
                 enumeratedItemIdentifier: containerItemIdentifier,
@@ -1100,6 +1104,7 @@ import OSLog
                 remoteInterface: remote,
                 dbManager: dbManager,
                 domain: domain,
+                isPaused: isPaused,
                 log: log
             )
         }
@@ -1107,6 +1112,7 @@ import OSLog
             return try makeEnumerator()
         }
         return UnrecordedItemEnumerator(storeIdentity: dbManager.storeIdentity) { [remote, log] in
+            guard !isPaused() else { throw PausedRead.error }
             try await Item.requireRecorded(containerItemIdentifier, account: ncAccount, remoteInterface: remote, dbManager: dbManager, progress: Progress(), log: log)
             return try makeEnumerator()
         }
@@ -1637,9 +1643,11 @@ import OSLog
         let sessionKey = makeDAVValidationSession(ncKit, account, request.userAgent)
         defer { ncKit.removeDAVValidationSession(sessionKey) }
 
-        // During the wait of a server that limits requests, as if it could not be reached, so that the setup is tried again.
+        // During the wait of a server that limits requests, as if it could not be reached, so that the setup is tried again. The same while paused, except for what is already set up, which needs no server to be confirmed.
         var authAttemptState = AuthenticationAttemptResultState.connectionError
-        if !remote.isWaiting(account) {
+        if blockSync {
+            if setupLock.withLock({ account == ncAccount && dbManager != nil }) { authAttemptState = .success }
+        } else if !remote.isWaiting(account) {
             authAttemptState = await ncKit.tryAuthenticationAttempt(
                 account: account,
                 sessionKey: sessionKey,

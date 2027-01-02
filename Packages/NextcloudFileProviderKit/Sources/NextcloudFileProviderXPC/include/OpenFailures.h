@@ -91,6 +91,8 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) NSInteger totalCount;
 /** The items which are not synced or have a question about their versions, each once, also beyond the cut list. What could only not be read is not among them. -1 from an extension which does not say. */
 @property (nonatomic, readonly) NSInteger itemCount;
+/** The items beyond the cut list whose changes all wait for the server. While syncing is paused, they are held back and no errors. */
+@property (nonatomic, readonly, copy) NSArray<NSString *> *unlistedWaitingForServer;
 /**
  * NO while the last search for changes on the server did not get to its end, and before the first one with a new or replaced database.
  * Then an empty list does not mean that everything is synced.
@@ -129,6 +131,16 @@ NS_SWIFT_SENDABLE
                 missingKeptFiles:(NSInteger)missingKeptFiles
         hasUnreadableKeptFolders:(BOOL)hasUnreadableKeptFolders
                        itemCount:(NSInteger)itemCount;
+- (instancetype)initWithFailures:(NSArray<OpenFailure *> *)failures
+                      totalCount:(NSInteger)totalCount
+            hasReadRemoteChanges:(BOOL)hasReadRemoteChanges
+                isAwaitingImport:(BOOL)isAwaitingImport
+                    hasKeptItems:(BOOL)hasKeptItems
+              isListingKeptItems:(BOOL)isListingKeptItems
+                missingKeptFiles:(NSInteger)missingKeptFiles
+        hasUnreadableKeptFolders:(BOOL)hasUnreadableKeptFolders
+                       itemCount:(NSInteger)itemCount
+        unlistedWaitingForServer:(NSArray<NSString *> *)unlistedWaitingForServer;
 - (instancetype)initWithFailures:(NSArray<OpenFailure *> *)failures
                       totalCount:(NSInteger)totalCount
             hasReadRemoteChanges:(BOOL)hasReadRemoteChanges;

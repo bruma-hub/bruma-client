@@ -60,6 +60,9 @@ public final class Enumerator: NSObject, NSFileProviderEnumerator, Sendable {
     let invalidation = InvalidationFlag()
     let itemEnumerationGeneration = OSAllocatedUnfairLock<UUID?>(initialState: nil)
 
+    /// Asked before the server is read: an enumerator macOS already holds reads nothing while syncing is paused.
+    let isPaused: @Sendable () -> Bool
+
     /// See ``WorkingSetScanLimits``.
     let scanLimits: WorkingSetScanLimits
 
@@ -90,8 +93,10 @@ public final class Enumerator: NSObject, NSFileProviderEnumerator, Sendable {
         pageSize: Int = 1000,
         scanLimits: WorkingSetScanLimits = .default,
         changeNotificationInterface: ChangeNotificationInterface? = nil,
+        isPaused: @escaping @Sendable () -> Bool = { false },
         log: any FileProviderLogging
     ) throws {
+        self.isPaused = isPaused
         self.enumeratedItemIdentifier = enumeratedItemIdentifier
         self.remoteInterface = remoteInterface
         self.account = account
@@ -161,6 +166,11 @@ public final class Enumerator: NSObject, NSFileProviderEnumerator, Sendable {
             return
         }
 
+        guard !isPaused() else {
+            observer.finishEnumeratingWithError(PausedRead.error)
+            return
+        }
+
         if enumeratedItemIdentifier == .trashContainer {
             enumerateTrashItems(for: observer)
         } else if enumeratedItemIdentifier == .workingSet {
@@ -200,6 +210,12 @@ public final class Enumerator: NSObject, NSFileProviderEnumerator, Sendable {
             } else {
                 enumerateContainerChanges(for: observer, anchor: anchor)
             }
+            return
+        }
+
+        // The next part of a list, above, is read from the database alone.
+        guard !isPaused() else {
+            observer.finishEnumeratingWithError(PausedRead.error)
             return
         }
 

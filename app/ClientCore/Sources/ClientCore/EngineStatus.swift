@@ -27,6 +27,8 @@ public struct EngineReport: Equatable, Sendable {
     public let unlistedQuestions: Int
     /// The waiting items the cut lists leave out.
     public let unlistedWaiting: Int
+    /// The items beyond the cut list whose changes all wait for the server.
+    public let unlistedWaitingForServer: Set<String>
 
     /// True if the engine did not say how many items there are, as one of an earlier build.
     public let isTotalUnknown: Bool
@@ -61,12 +63,14 @@ public struct EngineReport: Equatable, Sendable {
     public init(
         problems: [SyncProblem], waitingDownloads: [QueueItem] = [], waitingUploads: Set<String> = [], questions: [Question] = [], onlyHere: [OnlyHere] = [],
         total: Int, hasReadRemoteChanges: Bool, isAwaitingImport: Bool = false,
-        kept: KeptDownloads? = nil, itemCount: Int? = nil, unlistedQuestions: Int = 0, unlistedWaiting: Int = 0
+        kept: KeptDownloads? = nil, itemCount: Int? = nil, unlistedQuestions: Int = 0, unlistedWaiting: Int = 0,
+        unlistedWaitingForServer: Set<String> = []
     ) {
         isTotalUnknown = itemCount.map { $0 < 0 } ?? false
         self.itemCount = itemCount.flatMap { $0 < 0 ? nil : $0 } ?? total
         self.unlistedQuestions = unlistedQuestions
         self.unlistedWaiting = unlistedWaiting
+        self.unlistedWaitingForServer = unlistedWaitingForServer
         self.kept = kept
         self.problems = problems
         self.waitingDownloads = waitingDownloads

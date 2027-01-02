@@ -9,8 +9,9 @@ import os
 /// The calls of macOS that have no answer yet. A new process has none.
 final class RunningOperations: Sendable {
     private struct State {
-        var calls: [(operation: SyncOperation, server: ServerAccess?, progress: Progress?)] = []
+        var calls: [(operation: SyncOperation, server: ServerAccess?, progress: Progress?, isHeld: Bool)] = []
         var waiting: [(item: String, continuation: CheckedContinuation<Void, Never>)] = []
+        var isHeld = false
 
         func hasUpload(of item: String) -> Bool { calls.contains { $0.operation.item.rawValue == item && $0.operation.bringsContents } }
     }
@@ -19,7 +20,38 @@ final class RunningOperations: Sendable {
 
     /// - Parameter server: How the call uses the server, if it can be canceled.
     func begin(_ operation: SyncOperation, server: ServerAccess? = nil, progress: Progress? = nil) {
-        state.withLockUnchecked { $0.calls.append((operation, server, progress)) }
+        let isHeld = state.withLockUnchecked { state in
+            state.calls.append((operation, server, progress, state.isHeld))
+            return state.isHeld
+        }
+        // The call passed the gate before the pause, and registered after it.
+        if isHeld { Self.stop(operation, server: server, progress: progress) }
+    }
+
+    /// Stop what changes the server or downloads from it, now and until ``release()``, and keep the chunks already sent.
+    func hold() {
+        let calls = state.withLockUnchecked { state in
+            state.isHeld = true
+            for index in state.calls.indices {
+                state.calls[index].isHeld = true
+            }
+            return state.calls
+        }
+        calls.forEach { Self.stop($0.operation, server: $0.server, progress: $0.progress) }
+    }
+
+    func release() {
+        state.withLock { $0.isHeld = false }
+    }
+
+    /// Whether a pause stopped this call, also if it was released since.
+    func wasHeld(_ operation: SyncOperation) -> Bool {
+        state.withLockUnchecked { $0.calls.contains { $0.operation.offer == operation.offer && $0.isHeld } }
+    }
+
+    private static func stop(_ operation: SyncOperation, server: ServerAccess?, progress: Progress?) {
+        server?.hold()
+        if operation.kind == .fetch { progress?.cancel() }
     }
 
     /// The bytes of the calls whose transfer told them, by ``SyncOperation/offer``.

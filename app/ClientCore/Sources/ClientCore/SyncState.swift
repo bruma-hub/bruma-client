@@ -53,6 +53,21 @@ public struct AccountStatus: Equatable, Sendable {
     public var kept: KeptDownloads?
     /// Changes on the server can be waiting that this Mac has not read.
     public var hasUnreadChanges: Bool
+    /// The engine holds every change back, as the user asked.
+    public var isPaused: Bool
+    /// What macOS lists as waiting; nil before it did.
+    public var pendingItems: PendingItems?
+
+    /// The items which the pause holds back and a cut list leaves out. ``unlistedProblems`` does not count them.
+    public var heldBeyondList: Set<String>
+
+    /// How many files wait while syncing is paused; nil if that is not known.
+    public var filesWaiting: Int? {
+        guard isPaused, let pendingItems, pendingItems.isComplete, unlistedProblems == 0 else { return nil }
+        // macOS does not list new files and deletions, which the engine refused.
+        let held = problems.filter(\.isHeldByPause).map(\.id)
+        return pendingItems.waitingFiles.union(held).union(heldBeyondList).subtracting(pendingItems.folders).count
+    }
 
     /// Whether the server does not answer as it should, which is why some items wait.
     public var isWaitingForServer: Bool {
@@ -72,8 +87,12 @@ public struct AccountStatus: Equatable, Sendable {
         isFolderEnabled: Bool, needsSignIn: Bool = false, serverError: ServerError? = nil,
         engine: EngineActivity = .unknown, problems: [SyncProblem] = [], unlistedProblems: Int = 0, isTotalUnknown: Bool = false,
         askedItems: Set<String> = [], waitingUploads: Set<String> = [], onlyHere: Int = 0, databaseProblem: DatabaseProblem? = nil,
-        isAwaitingImport: Bool = false, hasFolder: Bool = true, kept: KeptDownloads? = nil, hasUnreadChanges: Bool = false
+        isAwaitingImport: Bool = false, hasFolder: Bool = true, kept: KeptDownloads? = nil, hasUnreadChanges: Bool = false,
+        isPaused: Bool = false, pendingItems: PendingItems? = nil, heldBeyondList: Set<String> = []
     ) {
+        self.isPaused = isPaused
+        self.pendingItems = pendingItems
+        self.heldBeyondList = heldBeyondList
         self.kept = kept
         self.hasUnreadChanges = hasUnreadChanges
         self.hasFolder = hasFolder
@@ -100,6 +119,8 @@ public enum SyncState: Equatable, Sendable {
     case databaseProblem
     /// With the number of items, if it is known. The ones with a question count too.
     case notSynced(Int?)
+    /// The user paused syncing.
+    case paused
     case offline, serverUnavailable
     /// The server limits attempts and is asked again later.
     case serverThrottling
@@ -122,7 +143,8 @@ public enum SyncState: Equatable, Sendable {
         if status.needsSignIn || status.serverError == .unauthorized { return .signInRequired }
         if status.databaseProblem != nil { return .databaseProblem }
         if status.problems.contains(where: \.isQuota) { return .storageFull }
-        let isWaiting = status.isWaitingForServer
+        // Held changes wait like those for a server that does not answer.
+        let isWaiting = status.isPaused || status.isWaitingForServer
         let problems = status.problems.filter { !$0.isReading && !(isWaiting && $0.waitsForServer) }
         // A waiting upload can be among the failures a cut list leaves out.
         let waiting = status.unlistedProblems == 0 && !isWaiting ? status.waitingUploads : []
@@ -131,6 +153,7 @@ public enum SyncState: Equatable, Sendable {
         // Which of the failures a cut list leaves out only wait for the server is not known.
         if itemCount > 0 { return .notSynced(status.isTotalUnknown || isWaiting && status.unlistedProblems > 0 ? nil : itemCount) }
         if status.engine == .failed { return .notSynced(nil) }
+        if status.isPaused { return .paused }
         switch status.serverError {
             case .unreachable: return .offline
             case .unavailable, .unexpectedResponse, .insecureRedirect: return .serverUnavailable
@@ -195,18 +218,19 @@ public enum SyncState: Equatable, Sendable {
             case .databaseProblem: 3
             case .storageFull: 4
             case .notSynced: 5
-            case .offline: 6
-            case .serverUnavailable: 7
-            case .serverThrottling: 8
-            case .waitingForMacOS: 9
-            case .connecting: 10
-            case .syncing: 11
-            case .needsAttention: 12
-            case .onlyOnThisMac: 13
-            case .checkingDownloads: 14
-            case .downloadsLeft: 15
-            case .upToDate: 16
-            case .noAccount: 17
+            case .paused: 6
+            case .offline: 7
+            case .serverUnavailable: 8
+            case .serverThrottling: 9
+            case .waitingForMacOS: 10
+            case .connecting: 11
+            case .syncing: 12
+            case .needsAttention: 13
+            case .onlyOnThisMac: 14
+            case .checkingDownloads: 15
+            case .downloadsLeft: 16
+            case .upToDate: 17
+            case .noAccount: 18
         }
     }
 }

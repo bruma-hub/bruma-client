@@ -94,7 +94,8 @@ extension FileProviderExtension {
         await deletedItemsCheck.run { [failureLog, locateItem, requestContents, itemsLookedUp, runningOperations, dbManager, remote, logger] in
             await Self.forgetItemsDeletedHere(in: failureLog, dbManager: dbManager, locateItem: locateItem) { edit in runningOperations.isRunning(offer: edit.offer) }
             await self.askForEditsOfRestoredFolders()
-            if let dbManager {
+            // It asks the server.
+            if let dbManager, !self.blockSync {
                 await Self.forgetItemsWithoutFolder(in: dbManager, remoteInterface: remote, logger: logger, requestContents: requestContents) { identifier in
                     itemsLookedUp.withLock { $0[identifier] = false }
                     do {

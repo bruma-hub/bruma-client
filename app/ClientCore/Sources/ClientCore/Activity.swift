@@ -19,6 +19,7 @@ public struct AccountActivity: Sendable {
     public var isServerAvailable = true
     /// See `AccountStatus.isWaitingForServer`.
     public var isWaitingForServer = false
+    public var isPaused = false
     public var isPasswordUnsaved = false
     public var databaseProblem: DatabaseProblem?
     public var databaseLosses: DatabaseProblem.Losses?
@@ -201,10 +202,11 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
         }
         rows += shown.map { problem in
             // As the overall state, which does not count it then.
-            let waits = account.isWaitingForServer && problem.waitsForServer && !problem.isQuota
+            let isHeld = account.isPaused && problem.isHeldByPause
+            let waits = isHeld || account.isWaitingForServer && problem.waitsForServer && !problem.isQuota
             var row = item(
                 "problem", account, section: waits ? .waiting : .needsAttention, name: problem.name,
-                path: problem.isReading ? nil : problem.path, identifier: problem.itemIdentifier, detail: problem.reason,
+                path: problem.isReading ? nil : problem.path, identifier: problem.itemIdentifier, detail: isHeld ? "Syncing is paused" : problem.reason,
                 // Several folders that cannot be read have the same name.
                 key: problem.id
             )

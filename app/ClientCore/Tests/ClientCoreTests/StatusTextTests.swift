@@ -14,6 +14,7 @@ struct StatusTextTests {
         (.notSynced(1), "1 Item Not Synced", "exclamationmark.triangle"),
         (.notSynced(2), "2 Items Not Synced", "exclamationmark.triangle"),
         (.notSynced(nil), "Some Items Not Synced", "exclamationmark.triangle"),
+        (.paused, "Syncing Paused", "pause.circle"),
         (.offline, "Offline", "wifi.slash"),
         (.serverUnavailable, "Offline", "wifi.slash"),
         (.serverThrottling, "Server Is Limiting Attempts", "hourglass"),
@@ -31,6 +32,39 @@ struct StatusTextTests {
         let (state, title, symbol) = row
         #expect(StatusText.title(state) == title)
         #expect(StatusText.symbol(state) == symbol)
+    }
+
+    private static func paused(_ waiting: Set<String>, _ change: (inout AccountStatus) -> Void = { _ in }) -> AccountStatus {
+        var status = AccountStatus(
+            isFolderEnabled: true, engine: .idle, isPaused: true,
+            pendingItems: PendingItems(problems: [], isComplete: true, waitingFiles: waiting)
+        )
+        change(&status)
+        return status
+    }
+
+    private static func detail(_ statuses: [AccountStatus], progress: TransferProgress? = nil) -> String? {
+        let state = SyncState.overall(statuses)
+        let context = StatusText.Context(state, accounts: statuses.map { ($0, "cloud.example.com", "Ana") })
+        return StatusText.detail(state, progress: progress, context: context)
+    }
+
+    @Test func pausedSaysHowManyFilesWait() {
+        #expect(Self.detail([Self.paused(["a"])]) == "1 file waiting")
+        #expect(Self.detail([Self.paused(["a", "b"]), Self.paused(["a"])]) == "3 files waiting")
+        #expect(Self.detail([Self.paused([])]) == nil)
+        #expect(Self.detail([Self.paused(["a"]), Self.paused(["b"]) { $0.pendingItems = nil }]) == nil)
+        #expect(!StatusText.showsTransfers(.paused))
+    }
+
+    @Test func nothingIsCalledUpToDateWhilePaused() {
+        let problem = SyncProblem(path: "a", name: "a", reason: "")
+        let progress = TransferProgress(completedBytes: 1, totalBytes: 5, fileCount: 1)
+        let failed = Self.paused([]) { $0.problems = [problem] }
+        #expect(Self.detail([failed]) == "Syncing is paused")
+        #expect(Self.detail([failed], progress: progress) == "Syncing is paused")
+        let unanswered = AccountStatus(isFolderEnabled: true, serverError: .unreachable, engine: .idle)
+        #expect(Self.detail([failed, unanswered]) == "Syncing is paused")
     }
 
     @Test func detailWhileSyncing() {

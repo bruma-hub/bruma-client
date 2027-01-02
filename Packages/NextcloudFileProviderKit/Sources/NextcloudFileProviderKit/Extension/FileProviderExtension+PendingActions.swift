@@ -113,9 +113,11 @@ extension FileProviderExtension {
             failureLog.record(answer, of: change.operation)
             return answer
         }
+        // A pause stopped it, so it waits like what is refused while paused, and nothing is derived from how it ended.
+        let isHeld = isHeld(error, by: change.server)
         // Not as it was when the change began: macOS can have offered an edit since.
         let lacksEdit = change.contents == nil && dbManager.hasUnsentEdit(change.operation.item.rawValue)
-        var error = error.map { ErrorPolicy.error($0, keepingItemOf: change, lacksEdit: lacksEdit) }
+        var error = isHeld ? NSFileProviderError(.serverUnreachable) : error.map { ErrorPolicy.error($0, keepingItemOf: change, lacksEdit: lacksEdit) }
         // Until the edit comes with it, repeating the change would end the same way.
         if lacksEdit, (error as? CocoaError)?.code == .fileWriteUnknown, dbManager.waitsAfterDeletion(change.operation.item.rawValue) {
             error = ErrorPolicy.error(for: .deletedOnServer(.item))
@@ -150,7 +152,8 @@ extension FileProviderExtension {
                 }
                 return nil
             }
-            if situation == nil, !keepsPermission {
+            // What the user allowed counts when macOS repeats the change.
+            if situation == nil, !keepsPermission, !isHeld {
                 try dbManager.endQuestion(ofItem: change.operation.item.rawValue)
             }
             // Discarded, or never uploaded. macOS sends nothing about it anymore, until it offers it as another item.
@@ -164,6 +167,13 @@ extension FileProviderExtension {
             failureLog.record(answer, of: change.operation)
             return answer
         }
+    }
+
+    /// Whether a call failed because a pause closed its access to the server.
+    func isHeld(_ error: (any Error)?, by server: ServerAccess) -> Bool {
+        guard let error, server.isHeld else { return false }
+        // Both are decisions, made by reading only, which hold after the pause too.
+        return ![.excludedFromSync, .deletionRejected].contains((error as? NSFileProviderError)?.code)
     }
 
     /// The user deleted the item with whatever was changed in it, also if the server refused that and macOS restores its version. What was in a folder can be in another one now, so macOS is asked about each edit, see ``forgetItemsDeletedHere()``.

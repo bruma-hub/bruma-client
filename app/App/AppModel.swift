@@ -96,6 +96,8 @@ enum WipeAnswer { case ordered, notOrdered, silent }
     private(set) var startupProblem: String?
     /// False while a new account could not be saved.
     var canAddAccount: Bool { startupProblem == nil }
+    /// What the user chose. An account shows it once its engine has answered.
+    private(set) var isPaused = false
     /// Files not uploaded yet that macOS kept from removed folders, until the user dismisses them.
     private(set) var preservedFiles: [PreservedFiles] = []
     /// Why entries of `preservedFiles` can be missing, now or after a restart.
@@ -213,6 +215,14 @@ enum WipeAnswer { case ordered, notOrdered, silent }
     init(services: AccountServices) {
         self.services = services
         deletionWarning = services.savedDeletionWarning()
+        isPaused = services.savedIsPaused()
+    }
+
+    /// Of all accounts.
+    func setPaused(_ paused: Bool) {
+        services.saveIsPaused(paused)
+        isPaused = paused
+        for session in sessions { session.pauseChanged() }
     }
 
     isolated deinit {

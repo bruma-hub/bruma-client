@@ -32,7 +32,7 @@ extension FileProviderExtension {
     ///
     func settleQuestionsAboutDeletions() async {
         await deletionQuestionsCheck.run { [weak self] in
-            guard let self, let dbManager else { return }
+            guard let self, !blockSync, let dbManager else { return }
             for (question, row) in dbManager.questionsAboutDeletions() where !question.allowsUploadAgain {
                 // A row of a file the server never had stays as it is when the folder comes back.
                 let isOver = if let row, !row.isNeverUploaded || row.isTrashed {

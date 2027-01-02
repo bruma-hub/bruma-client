@@ -163,6 +163,7 @@ private struct LiveStatusPanel: View {
             openSyncStatus: {
                 show { openWindow(id: "sync-status") }
             },
+            togglePause: { model.setPaused(!model.isPaused) },
             openSettings: { account in
                 if let account {
                     selection.account = account
@@ -307,7 +308,9 @@ extension AccountServices {
             },
             systemSleep: { SystemSleep.changes() },
             seenShares: SeenShares(fileURL: .applicationSupportDirectory.appending(path: "SeenShares.json")),
-            notifier: SystemShareNotifier()
+            notifier: SystemShareNotifier(),
+            savedIsPaused: { UserDefaults.standard.bool(forKey: "syncPaused") },
+            saveIsPaused: { UserDefaults.standard.set($0, forKey: "syncPaused") }
         )
     }
 }

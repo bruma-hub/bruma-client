@@ -52,6 +52,10 @@ struct AccountServices {
     var sleepBetweenShareSearches: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// While macOS reads the folder of an item that is to be shown.
     var sleepBeforeLookingAgain: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Whether the user paused syncing, for all accounts.
+    var savedIsPaused: () -> Bool = { false }
+    var saveIsPaused: (Bool) -> Void = { _ in }
+    var now: () -> Date = { .now }
 
     // Off the main actor: the Keychain can wait for the user to unlock it.
     @concurrent static func offMainActor<Value: Sendable>(
@@ -74,6 +78,18 @@ struct AccountServices {
     private(set) var isSignInRequired = false
     /// The account works, but the engine could not save its password and would lose it on a restart.
     private(set) var isPasswordUnsaved = false
+    /// The engine holds every change back. Set only once it answered, both ways.
+    private(set) var isPaused = false
+    /// The connection loop sleeps for a server that asked to be left alone, and must not be woken.
+    @ObservationIgnored private var isWaitingOutThrottle = false
+    /// The engine has not answered to the choice as it is now, so it is sent until it does.
+    @ObservationIgnored private var isPauseUnconfirmed = true
+    /// The loop was woken out of such a wait, and asks the server nothing until it is over.
+    @ObservationIgnored private var isThrottleWaitCutShort = false
+    /// Monitoring runs without anything that asks the server.
+    @ObservationIgnored private var isMonitoringHeld = false
+    /// Until when the server asked to be left alone, which a pause does not end.
+    @ObservationIgnored private var throttleEnd: Date?
     /// Set while the engine cannot use its database. The account does not sync until it is answered.
     private(set) var databaseProblem: DatabaseProblem?
     /// Said until macOS has read the folder.
@@ -122,6 +138,7 @@ struct AccountServices {
     private var areChangesSignalled = false
     /// Nil while macOS has not listed the waiting items.
     private var isPendingListComplete: Bool?
+    private var pendingItems: PendingItems?
 
     private static let mostSeparateShareNotices = 3
     private static let looksForItem = 5
@@ -215,17 +232,28 @@ struct AccountServices {
         let isTotalUnknown = engineStatus.report.map {
             $0.isCut && ($0.isTotalUnknown || !checkedItems.isSuperset(of: $0.unsentItems(of: problems)))
         } ?? false
+        // What a pause holds back beyond the cut list is no error either.
+        let heldBeyondList = isPaused ? engineStatus.report?.unlistedWaitingForServer.subtracting(problems.map(\.id)) ?? [] : []
+        let unlisted = engineStatus.report?.unlistedProblems(beyond: problems, uncounted: uncountedItems) ?? 0
         return AccountStatus(
             // Until macOS has said it, the folder is not known to be off.
             isFolderEnabled: isFolderEnabled || !hasReadFolder,
             needsSignIn: isSignInRequired, serverError: serverError, engine: confirmedActivity,
-            problems: problems, unlistedProblems: engineStatus.report?.unlistedProblems(beyond: problems, uncounted: uncountedItems) ?? 0,
+            problems: problems, unlistedProblems: max(0, unlisted - heldBeyondList.count),
             isTotalUnknown: isTotalUnknown,
             askedItems: Set((engineStatus.report?.questions ?? []).filter { !$0.isHeld }.map(\.id)),
             waitingUploads: engineStatus.report?.waitingUploads ?? [], onlyHere: engineStatus.report?.onlyHere.count ?? 0,
             databaseProblem: databaseProblem, isAwaitingImport: engineStatus.report?.isAwaitingImport ?? false, hasFolder: !isFolderMissing,
-            kept: engineStatus.report?.kept, hasUnreadChanges: engineStatus.report?.hasReadRemoteChanges == false
+            kept: engineStatus.report?.kept, hasUnreadChanges: engineStatus.report?.hasReadRemoteChanges == false,
+            isPaused: isPaused, pendingItems: waitingItems, heldBeyondList: heldBeyondList
         )
+    }
+
+    /// Nil while the engine did not answer: without it, the refused new files are not known.
+    private var waitingItems: PendingItems? {
+        guard let report = engineStatus.report, var pending = pendingItems else { return nil }
+        pending.waitingFiles.subtract(report.onlyHere.map(\.id))
+        return pending
     }
 
     var unlistedQuestions: Int { engineStatus.report?.unlistedQuestions ?? 0 }
@@ -384,14 +412,15 @@ struct AccountServices {
         reported.isAwaitingImport = status.isAwaitingImport
         reported.databaseProblem = databaseProblem
         reported.databaseLosses = databaseLosses
-        reported.problems = allProblems
+        let isPaused = status.isPaused
+        reported.problems = isPaused ? allProblems.filter { !$0.isHeldByPause } : allProblems
         reported.excluded = excludedItems
         reported.questions = engineStatus.report?.questions
         reported.onlyHere = engineStatus.report?.onlyHere
         reported.logsDirectory = logsDirectory
         // One unanswered request is enough to wait for.
         guard let engine, let facts = try? await engine.reportFacts() else { return reported }
-        reported.facts = facts
+        reported.facts = isPaused ? facts.withoutHeldFailures : facts
         reported.questions = (try? await engine.questions()) ?? reported.questions
         reported.onlyHere = (try? await engine.onlyHere()) ?? reported.onlyHere
         if let changes = try? await engine.changes() {
@@ -414,7 +443,16 @@ struct AccountServices {
                 continue
             }
             do {
-                if mustAskServer { try await askServer() }
+                // While paused nothing is asked; the engine confirms what is set up without the server.
+                if mustAskServer, !mustBePaused {
+                    if isThrottleWaitCutShort, let end = throttleEnd, end > services.now() {
+                        // The link is from the last attempt.
+                        try? await sendPause(to: engine)
+                        throw ServerError.throttled(retryAfter: .seconds(end.timeIntervalSince(services.now())))
+                    }
+                    isThrottleWaitCutShort = false
+                    try await askServer()
+                }
                 if isAnsweringDatabase {
                     await waitForDatabaseAnswer()
                     continue
@@ -442,7 +480,11 @@ struct AccountServices {
             }
             if failures > 0 {
                 let usual = failures < Self.failuresBeforeSlowing ? Self.checkInterval : Self.slowInterval
-                await pause(for: max(usual, serverError?.throttlePause ?? .zero, throttlePause ?? .zero))
+                let wait = max(serverError?.throttlePause ?? .zero, throttlePause ?? .zero)
+                isWaitingOutThrottle = wait > .zero
+                if isWaitingOutThrottle { throttleEnd = services.now().addingTimeInterval(wait / .seconds(1)) }
+                await pause(for: max(usual, wait))
+                isWaitingOutThrottle = false
                 throttlePause = nil
             }
         }
@@ -467,10 +509,19 @@ struct AccountServices {
         // The engine reports its activity again to every new connection.
         connectionLost()
         try await engine.connect()
+        // Before the account, so that an engine which was restarted, or gets a new account, holds the same.
+        do {
+            try await sendPause(to: engine)
+        } catch {
+            // One of an earlier build does not answer it, and must get its account all the same unless it has to hold.
+            if mustBePaused { throw error }
+        }
         try await sendAccount(to: engine)
         // The engine sets an account up only with its database.
         databaseProblem = nil
         isConnected = true
+        // Resumed while the account was being set up, which nothing else would send before the first pause of the loop.
+        if isPauseDue { try? await sendPause(to: engine) }
         await readFailures()
         await readDatabaseLosses(engine)
         try Task.checkCancellation()
@@ -531,6 +582,13 @@ struct AccountServices {
                 if isAnsweringDatabase { continue }
                 break
             }
+            if isPauseDue {
+                do {
+                    try await sendPause(to: engine)
+                } catch {
+                    logger.error("Syncing was not paused or resumed: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+                }
+            }
             checks += 1
             if isPasswordUnsaved, checks.isMultiple(of: Self.checksBetweenSaves) {
                 // An answer given while the save ran must not lose its connection.
@@ -580,6 +638,7 @@ struct AccountServices {
     /// Stops sending the password. The connection stays open, because closing it could drop the last request.
     private func requireSignIn() {
         isSignInRequired = true
+        if !mustBePaused { releaseWithoutConnection() }
         stopListening()
         stopSearchingShares()
         work?.cancel()
@@ -616,6 +675,61 @@ struct AccountServices {
         mustEngineForget = false
     }
 
+    // MARK: - Pause
+
+    private var mustBePaused: Bool { services.savedIsPaused() }
+
+    private var isPauseDue: Bool { isPauseUnconfirmed || !mustBePaused && isMonitoringHeld }
+
+    /// Applies the saved choice. Asking the server stops at once, and starts again only when the engine has let go of what it held.
+    func pauseChanged() {
+        isPauseUnconfirmed = true
+        if mustBePaused {
+            restartMonitoring()
+            pendingActions.stop()
+        } else {
+            releaseWithoutConnection()
+        }
+        if isWaitingOutThrottle, let engine {
+            Task {
+                do {
+                    try await sendPause(to: engine)
+                } catch {
+                    // A lost link is only renewed by the loop. A resume can wait for that, a pause cannot.
+                    guard mustBePaused, isWaitingOutThrottle else { return }
+                    isThrottleWaitCutShort = true
+                    wake()
+                }
+            }
+        } else if mustBePaused || isConnected {
+            // Without a connection, the next attempt sends a resume.
+            wake()
+        }
+    }
+
+    /// Nothing sends a resume where no connection is kept, and the engine holds nothing for such an account.
+    private func releaseWithoutConnection() {
+        guard work == nil || isSignInRequired || !isFolderEnabled else { return }
+        isPaused = false
+        if isMonitoringHeld { restartMonitoring() }
+    }
+
+    private func sendPause(to engine: any EngineLink) async throws {
+        let paused = mustBePaused
+        try await engine.setSyncPaused(paused)
+        // Changed meanwhile, so it is sent again.
+        guard paused == mustBePaused, !Task.isCancelled else { return }
+        isPaused = paused
+        isPauseUnconfirmed = false
+        if !paused, isMonitoringHeld { restartMonitoring() }
+    }
+
+    private func restartMonitoring() {
+        guard monitoring != nil, let folder else { return }
+        stopMonitoring()
+        startMonitoring(folder)
+    }
+
     // MARK: - Remote wipe
 
     private static func isRefusal(_ error: any Error) -> Bool {
@@ -623,9 +737,9 @@ struct AccountServices {
         return error == .unauthorized || error == .unexpectedResponse(403)
     }
 
-    /// A folder that is turned off or missing is not checked for changes, so nothing else would hear of an order.
+    /// A folder that is turned off or missing, or paused, is not checked for changes, so nothing else would hear of an order.
     private func watchForWipe() async {
-        guard !isFolderEnabled else { return }
+        guard !isFolderEnabled || mustBePaused || isMonitoringHeld else { return }
         if !isSignInRequired {
             do {
                 guard let password = try await savedPassword() else { return }
@@ -687,11 +801,20 @@ struct AccountServices {
             sleep: services.sleepBetweenServerChecks,
             needsRequest: { [weak self] in await self?.needsServerRequest(in: run) ?? true }
         )
-        self.monitor = monitor
+        // Without the monitor nothing asks the server: push and the share searches start from its answers.
+        isMonitoringHeld = mustBePaused || isPaused
+        self.monitor = isMonitoringHeld ? nil : monitor
+        let isHeld = isMonitoringHeld
+        let wait = throttleEnd.map { Duration.seconds($0.timeIntervalSince(services.now())) }
         let systemSleeps = services.systemSleep()
         monitoring = Task { [weak self, folders = services.folders] in
             await withDiscardingTaskGroup { group in
-                group.addTask { await monitor.run() }
+                if !isHeld {
+                    group.addTask {
+                        if let wait, wait > .zero { await monitor.serverLimits(.throttled(retryAfter: wait)) }
+                        await monitor.run()
+                    }
+                }
                 group.addTask {
                     for await change in systemSleeps { await self?.systemChanged(change, in: run) }
                 }
@@ -722,6 +845,7 @@ struct AccountServices {
         pendingReads = nil
         transfers = nil
         isPendingListComplete = nil
+        pendingItems = nil
     }
 
     private func rootETag(in run: Int) async throws(ServerError) -> String {
@@ -758,6 +882,11 @@ struct AccountServices {
         guard run == monitoringRun else { return }
         let isBack = error == nil && serverError != nil
         serverError = error
+        if let pause = error?.throttlePause {
+            throttleEnd = services.now().addingTimeInterval(pause / .seconds(1))
+        } else if error == nil {
+            throttleEnd = nil
+        }
         if isScheduled {
             serverChecks += 1
             hasNewFailure = false
@@ -1132,6 +1261,7 @@ struct AccountServices {
         }
         guard run == monitoringRun else { return }
         isPendingListComplete = pending?.isComplete
+        pendingItems = pending
         if let pending { problems.update(with: pending) }
         await checkUnsentItems()
     }
@@ -1144,7 +1274,8 @@ struct AccountServices {
     /// Nobody tells the app that an excluded item was moved, deleted or replaced.
     private func updateExcludedItems(of folder: AccountFolder, in run: Int) async {
         await dropFormerExcludedItems(of: folder, in: run)
-        guard mustRequestExcludedItems, isConnected, run == monitoringRun else { return }
+        // While paused the engine would refuse what macOS offers again.
+        guard mustRequestExcludedItems, isConnected, run == monitoringRun, !isMonitoringHeld else { return }
         mustRequestExcludedItems = false
         if await !services.folders.retryItems(of: folder, waitingFor: [.excludedFromSync]) {
             mustRequestExcludedItems = true

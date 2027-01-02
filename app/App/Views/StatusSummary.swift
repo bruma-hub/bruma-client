@@ -24,6 +24,8 @@ struct StatusContent {
     var hasAskedMacOS = false
     var askMacOSFailure: String?
     var canAddAccount = true
+    /// What the user chose, also before every engine answered.
+    var isPaused = false
 }
 
 extension StatusContent {
@@ -40,12 +42,15 @@ extension StatusContent {
             )
         }
         self.state = state
-        detail = (state == .databaseProblem ? work : nil) ?? model.startupProblem ?? StatusText.detail(state, progress: model.transfers, context: context)
-        progress = StatusText.showsTransfers(state) ? model.transfers : nil
+        // No transfer is shown as running while paused, also not one that is just ending.
+        let transfers = model.sessions.contains { $0.status.isPaused } ? nil : model.transfers
+        detail = (state == .databaseProblem ? work : nil) ?? model.startupProblem ?? StatusText.detail(state, progress: transfers, context: context)
+        progress = StatusText.showsTransfers(state) ? transfers : nil
         if state == .upToDate {
             lastChange = model.sessions.flatMap(\.recentTransfers).latestChange
         }
         canAddAccount = model.canAddAccount
+        isPaused = model.isPaused
         let waiting = model.sessions.filter { $0.status.isAwaitingImport && $0.databaseProblem == nil }
         awaitsImport = !waiting.isEmpty
         hasAskedMacOS = waiting.contains(where: \.hasAskedMacOS)

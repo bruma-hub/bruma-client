@@ -70,6 +70,12 @@ extension FileProviderExtension: ClientCommunicationProtocol {
         completionHandler?(TransferRecordList(records: records))
     }
 
+    public func setSyncPaused(_ paused: Bool, completionHandler: (@Sendable () -> Void)?) {
+        logger.info("Received whether synchronization is paused.", [.name: "\(paused)"])
+        setSyncPaused(paused)
+        completionHandler?()
+    }
+
     public func setIgnoreList(_ ignoreList: [String]) {
         setIgnoredFiles(patterns: ignoreList)
         logger.info("Ignore list updated.")

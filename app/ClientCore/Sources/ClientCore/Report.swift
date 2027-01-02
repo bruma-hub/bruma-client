@@ -24,12 +24,21 @@ public struct EngineFacts: Equatable, Sendable {
     /// Nil if the engine cannot list them.
     public let failures: [Failure]?
     public let total: Int
+    /// The items beyond the cut list whose changes all wait for the server.
+    public var unlistedWaitingForServer = 0
     public let serverVersion: String?
 
     public init(failures: [Failure]?, total: Int, serverVersion: String?) {
         self.failures = failures
         self.total = total
         self.serverVersion = serverVersion
+    }
+
+    /// Without what a pause holds back, which is no failure.
+    public func withoutFailures(_ error: String) -> EngineFacts {
+        guard let failures else { return self }
+        let kept = failures.filter { $0.error != error }
+        return EngineFacts(failures: kept, total: total - (failures.count - kept.count) - unlistedWaitingForServer, serverVersion: serverVersion)
     }
 }
 
@@ -258,6 +267,7 @@ public struct Report: Equatable, Identifiable, Sendable {
                 case .storageFull: "server storage full"
                 case .databaseProblem: "database problem"
                 case let .notSynced(items): items.map { "not synced, \($0) \($0 == 1 ? "item" : "items")" } ?? "not synced"
+                case .paused: "syncing paused"
                 case .offline: "offline"
                 case .serverUnavailable: "server unavailable"
                 case .serverThrottling: "server limiting attempts"

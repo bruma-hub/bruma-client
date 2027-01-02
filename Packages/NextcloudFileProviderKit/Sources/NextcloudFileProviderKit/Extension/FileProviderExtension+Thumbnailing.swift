@@ -17,6 +17,11 @@ extension FileProviderExtension: NSFileProviderThumbnailing {
         ) -> Void,
         completionHandler: @escaping (Error?) -> Void
     ) -> Progress {
+        guard !blockSync else {
+            completionHandler(NSFileProviderError(.serverUnreachable))
+            return Progress()
+        }
+
         waitForRestoration()
 
         guard let ncAccount else {

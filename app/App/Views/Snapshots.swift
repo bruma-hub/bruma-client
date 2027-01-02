@@ -148,7 +148,7 @@
                 ("no-account", .noAccount), ("folder-off", .folderOff), ("folder-missing", .folderMissing), ("sign-in", .signInRequired),
                 ("storage-full", .storageFull), ("not-synced-1", .notSynced(1)), ("not-synced-2", .notSynced(2)),
                 ("not-synced", .notSynced(nil)), ("offline", .offline), ("server-unavailable", .serverUnavailable),
-                ("server-throttling", .serverThrottling),
+                ("server-throttling", .serverThrottling), ("paused", .paused),
                 ("waiting-for-macos", .waitingForMacOS), ("connecting", .connecting), ("syncing", .syncing), ("only-here", .onlyOnThisMac(2)),
                 ("up-to-date", .upToDate), ("database", .databaseProblem), ("needs-attention", .needsAttention),
             ]

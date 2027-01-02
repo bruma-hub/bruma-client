@@ -5,6 +5,7 @@ import ClientCore
 @preconcurrency import FileProvider
 import OSLog
 import Synchronization
+import UniformTypeIdentifiers
 
 /// What macOS knows about the items of a folder: which ones wait, why, and how much is being transferred.
 extension DomainService {
@@ -15,12 +16,15 @@ extension DomainService {
         let enumerator = manager.enumeratorForPendingItems()
         defer { enumerator.invalidate() }
 
-        let failed = try await Self.failedItems(from: enumerator)
+        let listed = try await Self.pendingList(from: enumerator)
+        let failed = listed.failed
         let paths = await Self.paths(of: failed, known: itemPaths, domain: folder.domain.identifier.rawValue) {
             try await Self.location(of: $0, in: manager)
         }
         let problems = zip(failed, paths).compactMap { SyncProblem(path: $1, name: $0.name, error: $0.error, itemIdentifier: $0.identifier.rawValue) }
-        return PendingItems(problems: problems, isComplete: !enumerator.isMaximumSizeReached)
+        return PendingItems(
+            problems: problems, isComplete: !enumerator.isMaximumSizeReached, waitingFiles: listed.waiting, folders: listed.folders
+        )
     }
 
     func pendingItemChanges() -> AsyncStream<Void> { Self.notifications(named: .fileProviderPendingSetDidChange) }
@@ -108,7 +112,11 @@ extension DomainService {
     }
 
     static func failedItems(from enumerator: any NSFileProviderEnumerator) async throws -> [FailedItem] {
-        var failed: [FailedItem] = []
+        try await pendingList(from: enumerator).failed
+    }
+
+    static func pendingList(from enumerator: any NSFileProviderEnumerator) async throws -> PendingList {
+        var list = PendingList()
         var page: NSFileProviderPage? = NSFileProviderPage(Data())
         while let current = page {
             let observer = FailedItemObserver()
@@ -116,9 +124,11 @@ extension DomainService {
                 observer.reply = reply
                 enumerator.enumerateItems(for: observer, startingAt: current)
             }
-            failed += observer.items
+            list.failed += observer.items
+            list.waiting.formUnion(observer.waiting)
+            list.folders.formUnion(observer.folders)
         }
-        return failed
+        return list
     }
 
     /// One path per item: its name alone if macOS does not say where it is.
@@ -165,6 +175,12 @@ extension DomainService {
     }
 }
 
+struct PendingList: Sendable {
+    var failed: [FailedItem] = []
+    var waiting: Set<String> = []
+    var folders: Set<String> = []
+}
+
 struct FailedItem: Sendable {
     let identifier: NSFileProviderItemIdentifier
     let name: String
@@ -200,15 +216,19 @@ final class ItemPaths: Sendable {
     func keep(_ paths: [ItemPlace: Answer], of domain: String) { known.withLock { $0[domain] = paths } }
 }
 
-/// Collects the items of one page that wait because of an error.
+/// Collects the items of one page: those that wait, and why if it is an error.
 final class FailedItemObserver: NSObject, NSFileProviderEnumerationObserver, Sendable {
     private struct State {
         var items: [FailedItem] = []
+        var waiting: Set<String> = []
+        var folders: Set<String> = []
         var reply: Reply<NSFileProviderPage?>?
     }
 
     private let state = Mutex(State())
     var items: [FailedItem] { state.withLock { $0.items } }
+    var waiting: Set<String> { state.withLock { $0.waiting } }
+    var folders: Set<String> { state.withLock { $0.folders } }
     var reply: Reply<NSFileProviderPage?>? {
         get { state.withLock { $0.reply } }
         set { state.withLock { $0.reply = newValue } }
@@ -220,7 +240,17 @@ final class FailedItemObserver: NSObject, NSFileProviderEnumerationObserver, Sen
                 FailedItem(identifier: item.itemIdentifier, name: item.filename, error: $0 as NSError, parent: item.parentItemIdentifier)
             }
         }
-        state.withLock { $0.items += failed }
+        // What stays on this Mac on purpose, or by a canceled upload, does not wait.
+        let waiting = updatedItems.filter { item in
+            guard let error = (item.uploadingError ?? nil) ?? (item.downloadingError ?? nil) else { return true }
+            return SyncProblem(path: "", name: "", error: error) != nil
+        }
+        let folders = waiting.filter { $0.contentType?.conforms(to: .folder) == true }
+        state.withLock {
+            $0.items += failed
+            $0.waiting.formUnion(waiting.map(\.itemIdentifier.rawValue))
+            $0.folders.formUnion(folders.map(\.itemIdentifier.rawValue))
+        }
     }
 
     func finishEnumerating(upTo nextPage: NSFileProviderPage?) { reply?.finish(.success(nextPage)) }

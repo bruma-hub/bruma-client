@@ -22,6 +22,8 @@ public struct SyncProblem: Identifiable, Hashable, Sendable {
     /// Nil if it is not known, or no single item is meant.
     public let itemIdentifier: String?
     public var id: String { itemIdentifier ?? path }
+    /// While syncing is paused, such a problem is a change that is held back, not an error.
+    public var isHeldByPause: Bool { waitsForServer && !isReading }
 
     public init(
         path: String, name: String, reason: String, isQuota: Bool = false, waitsForServer: Bool = false,
@@ -165,10 +167,16 @@ public struct PendingItems: Equatable, Sendable {
     public let problems: [SyncProblem]
     /// False if more items wait than macOS lists.
     public let isComplete: Bool
+    /// The identifiers of all that waits, with or without an error.
+    public var waitingFiles: Set<String>
+    /// The identifiers among them that are folders.
+    public let folders: Set<String>
 
-    public init(problems: [SyncProblem], isComplete: Bool) {
+    public init(problems: [SyncProblem], isComplete: Bool, waitingFiles: Set<String> = [], folders: Set<String> = []) {
         self.problems = problems
         self.isComplete = isComplete
+        self.waitingFiles = waitingFiles
+        self.folders = folders
     }
 }
 

@@ -16,6 +16,70 @@ struct SyncStateTests {
         return status
     }
 
+    private static func held(_ id: String) -> SyncProblem {
+        SyncProblem(path: id, name: id, reason: "", waitsForServer: true, itemIdentifier: id)
+    }
+
+    private static func pending(_ waiting: Set<String>, folders: Set<String> = [], isComplete: Bool = true) -> PendingItems {
+        PendingItems(problems: [], isComplete: isComplete, waitingFiles: waiting, folders: folders)
+    }
+
+    @Test func pausedComesAfterItemsNotSyncedAndBeforeOffline() {
+        var status = Self.status { $0.isPaused = true; $0.problems = [Self.problem]; $0.serverError = .unreachable }
+        #expect(SyncState.of(status) == .notSynced(1))
+        status.problems = []
+        #expect(SyncState.of(status) == .paused)
+        #expect(SyncState.overall([Self.status { $0.serverError = .unreachable }, status]) == .paused)
+        #expect(SyncState.overall([status, Self.status { $0.problems = [Self.problem] }]) == .notSynced(1))
+    }
+
+    @Test func heldChangesAreNotListedAsErrors() {
+        let status = Self.status {
+            $0.isPaused = true
+            $0.problems = [Self.held("1"), Self.held("2")]
+            $0.waitingUploads = ["1"]
+        }
+        #expect(SyncState.of(status) == .paused)
+    }
+
+    @Test func aHeldFileInBothListsIsCountedOnce() {
+        let status = Self.status {
+            $0.isPaused = true
+            $0.problems = [Self.held("1"), Self.held("2")]
+            $0.pendingItems = Self.pending(["1", "3"])
+        }
+        #expect(status.filesWaiting == 3)
+    }
+
+    @Test func heldChangesACutListLeavesOutAreCounted() {
+        let status = Self.status {
+            $0.isPaused = true
+            $0.problems = [Self.held("1")]
+            $0.heldBeyondList = ["2", "3"]
+            $0.pendingItems = Self.pending(["1", "2"])
+        }
+        #expect(status.filesWaiting == 3)
+    }
+
+    @Test func foldersAreNotCountedAsWaitingFiles() {
+        let status = Self.status {
+            $0.isPaused = true
+            $0.problems = [Self.held("folder")]
+            $0.pendingItems = Self.pending(["folder", "file"], folders: ["folder"])
+        }
+        #expect(status.filesWaiting == 1)
+    }
+
+    @Test func noCountIsSaidWhenItIsNotKnown() {
+        var status = Self.status { $0.isPaused = true; $0.problems = [Self.held("1")] }
+        #expect(status.filesWaiting == nil)
+        status.pendingItems = Self.pending(["1"], isComplete: false)
+        #expect(status.filesWaiting == nil)
+        status.pendingItems = Self.pending(["1"])
+        status.unlistedProblems = 4
+        #expect(status.filesWaiting == nil)
+    }
+
     // Each step removes the reason for the state before it.
     @Test func prioritiesAreInOrder() {
         var status = AccountStatus(

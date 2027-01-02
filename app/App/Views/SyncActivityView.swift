@@ -158,6 +158,7 @@ struct SyncStatusView<Activity: View>: View {
             Button("Check for Changes", systemImage: "arrow.clockwise", action: checkForChanges)
                 .keyboardShortcut("r")
                 .help("Check for Changes")
+                .disabled(content.isPaused)
         }
     }
 }

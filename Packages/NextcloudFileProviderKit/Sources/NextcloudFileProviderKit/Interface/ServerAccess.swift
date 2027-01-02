@@ -36,6 +36,7 @@ final class ServerAccess: RemoteInterface {
 
     private struct State {
         var isClosed = false
+        var isHeld = false
         var evidence = Evidence()
         var transfer: Transfer?
         var chunkFolders: Set<String> = []
@@ -52,6 +53,8 @@ final class ServerAccess: RemoteInterface {
     }
 
     var isClosed: Bool { state.withLock { $0.isClosed } }
+    /// Whether a pause closed it. Then the call ends as held, however long after the pause it ends.
+    var isHeld: Bool { state.withLock { $0.isHeld } }
     var evidence: Evidence { state.withLock { $0.evidence } }
 
     /// The folders on the server this call was to send chunks to.
@@ -67,6 +70,12 @@ final class ServerAccess: RemoteInterface {
             return state.transfer
         }
         transfer?.stopUnlessSent()
+    }
+
+    /// Close for a pause, after which a later attempt goes on with the chunks already sent.
+    func hold() {
+        state.withLock { $0.isHeld = true }
+        close()
     }
 
     // MARK: - Contents
@@ -221,7 +230,7 @@ final class ServerAccess: RemoteInterface {
         if ended != error {
             result.failure = .other(ended)
             // An earlier attempt can be putting together what is in the folder.
-            if !evidence.hasEarlierAttempt { await server.discardUploads([remoteChunkStoreFolderName], of: account) }
+            if !evidence.hasEarlierAttempt, !isHeld { await server.discardUploads([remoteChunkStoreFolderName], of: account) }
         }
         if result.failure == nil {
             onChange(.sent(identifier: result.file.flatMap { $0.ocId.isEmpty ? nil : $0.ocId }, remotePath: remotePath))

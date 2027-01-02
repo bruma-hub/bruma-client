@@ -72,6 +72,13 @@
                    completionHandler:(void (NS_SWIFT_SENDABLE ^)(NSError *error))completionHandler;
 
 /**
+ * @brief Hold every change back, or let them go again, and save that for the next launch.
+ *
+ * While paused, running uploads and downloads are stopped and what macOS asks for is refused, to be repeated later. The answer comes once that is in effect.
+ */
+- (void)setSyncPaused:(BOOL)paused completionHandler:(void (NS_SWIFT_SENDABLE ^)(void))completionHandler;
+
+/**
  * @brief Set the patterns of the files that are not uploaded, and save them for the next launch.
  */
 - (void)setIgnoreList:(NSArray<NSString *> *)ignoreList;

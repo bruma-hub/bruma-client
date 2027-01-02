@@ -61,6 +61,15 @@ extension FileProviderExtension: ClientCommunicationProtocol {
         completionHandler?(forgotten)
     }
 
+    public func getRecentTransfers(completionHandler: (@Sendable (TransferRecordList?) -> Void)?) {
+        let records = recentTransfers.list().compactMap { entry in
+            TransferKind(rawValue: entry.kind).map {
+                TransferRecord(itemIdentifier: entry.itemIdentifier, kind: $0, name: entry.name, path: entry.path, date: entry.date)
+            }
+        }
+        completionHandler?(TransferRecordList(records: records))
+    }
+
     public func setIgnoreList(_ ignoreList: [String]) {
         setIgnoredFiles(patterns: ignoreList)
         logger.info("Ignore list updated.")

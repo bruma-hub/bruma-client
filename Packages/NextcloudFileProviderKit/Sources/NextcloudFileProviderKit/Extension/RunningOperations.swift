@@ -9,7 +9,7 @@ import os
 /// The calls of macOS that have no answer yet. A new process has none.
 final class RunningOperations: Sendable {
     private struct State {
-        var calls: [(operation: SyncOperation, server: ServerAccess?)] = []
+        var calls: [(operation: SyncOperation, server: ServerAccess?, progress: Progress?)] = []
         var waiting: [(item: String, continuation: CheckedContinuation<Void, Never>)] = []
 
         func hasUpload(of item: String) -> Bool { calls.contains { $0.operation.item.rawValue == item && $0.operation.bringsContents } }
@@ -18,8 +18,19 @@ final class RunningOperations: Sendable {
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     /// - Parameter server: How the call uses the server, if it can be canceled.
-    func begin(_ operation: SyncOperation, server: ServerAccess? = nil) {
-        state.withLock { $0.calls.append((operation, server)) }
+    func begin(_ operation: SyncOperation, server: ServerAccess? = nil, progress: Progress? = nil) {
+        state.withLockUnchecked { $0.calls.append((operation, server, progress)) }
+    }
+
+    /// The bytes of the calls whose transfer told them, by ``SyncOperation/offer``.
+    var transferred: [String: (completed: Int64, total: Int64)] {
+        state.withLockUnchecked { state in
+            let counts = state.calls.compactMap { call -> (String, (completed: Int64, total: Int64))? in
+                guard let progress = call.progress, progress.kind == .file, progress.totalUnitCount > 0 else { return nil }
+                return (call.operation.offer, (progress.completedUnitCount, progress.totalUnitCount))
+            }
+            return Dictionary(counts, uniquingKeysWith: { _, last in last })
+        }
     }
 
     func end(_ operation: SyncOperation) {

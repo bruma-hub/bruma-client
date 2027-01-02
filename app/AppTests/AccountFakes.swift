@@ -529,6 +529,11 @@ final class SavedDeletionWarning: Sendable {
         return answer
     }
 
+    /// Nil if the engine does not answer.
+    var recent: [RecentTransfer]? = []
+
+    func recentTransfers() async -> [RecentTransfer]? { isLinked ? recent : nil }
+
     private(set) var pagesShown = 0
 
     func showNextQuestions() async throws {

@@ -40,6 +40,8 @@ extension NSFileProviderService: EngineService {}
     func signalChanges() async -> Bool
     func forgetAccount() -> Bool
     func openFailures() async -> EngineReport?
+    /// The latest first; nil if the engine does not answer.
+    func recentTransfers() async -> [RecentTransfer]?
     /// Which of these items the report's count has; nil if the engine cannot tell.
     func items(countedAmong identifiers: [String]) async -> Set<String>?
     /// The next list of questions is the next page of a long one.
@@ -221,6 +223,20 @@ extension NSFileProviderService: EngineService {}
             return try await EngineReport(list, pendingActions())
         } catch {
             logger.error("The engine did not tell what failed: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
+    }
+
+    func recentTransfers() async -> [RecentTransfer]? {
+        do {
+            let list = try await ask(within: requestLimit) { (service, reply: Reply<TransferRecordList>) in
+                service.getRecentTransfers { list in
+                    reply.finish(list.map { .success($0) } ?? .failure(EngineError.serviceUnavailable))
+                }
+            }
+            return list.records.compactMap(RecentTransfer.init)
+        } catch {
+            logger.error("The engine did not list the recent transfers: \(error.logCode, privacy: .public)")
             return nil
         }
     }
@@ -624,8 +640,23 @@ private extension QueueItem {
         }
         self.init(
             id: operation.itemIdentifier, name: operation.name, path: operation.path ?? operation.name,
-            state: operation.waitingSince.map { .waiting(since: $0) } ?? .inProgress, kind: kind, canCancel: operation.canBeCancelled
+            state: operation.waitingSince.map { .waiting(since: $0) } ?? .inProgress, kind: kind, canCancel: operation.canBeCancelled,
+            transferred: operation.totalBytes > 0 ? TransferredBytes(completed: operation.completedBytes, total: operation.totalBytes) : nil
         )
+    }
+}
+
+private extension RecentTransfer {
+    init?(_ record: TransferRecord) {
+        let kind: Kind
+        switch record.kind {
+            case .uploaded: kind = .uploaded
+            case .downloaded: kind = .downloaded
+            case .deleted: kind = .deleted
+            case .databaseRepaired: kind = .databaseRepaired
+            @unknown default: return nil
+        }
+        self.init(id: record.itemIdentifier, kind: kind, name: record.name, path: record.path, date: record.date)
     }
 }
 

@@ -455,7 +455,8 @@ public extension Item {
                 progress: progress,
                 knownETag: updatedMetadata.etag,
                 matchingETag: matchingETag,
-                cancellation: cancellation
+                cancellation: cancellation,
+                progressHandler: { progress.showBytes(of: $0) }
             )
 
             if error != .success {

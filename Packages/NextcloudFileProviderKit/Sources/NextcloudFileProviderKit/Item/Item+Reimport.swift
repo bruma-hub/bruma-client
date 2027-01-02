@@ -124,7 +124,7 @@ extension Item {
                 progress: progress,
                 knownETag: metadata.etag,
                 cancellation: cancellation,
-                progressHandler: { $0.copyCurrentStateToProgress(progress) }
+                progressHandler: { progress.showBytes(of: $0) }
             )
             guard error == .success else { return error }
             // The same version before and after the download is the one that was downloaded.

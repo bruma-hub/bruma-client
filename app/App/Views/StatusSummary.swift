@@ -17,6 +17,8 @@ struct StatusContent {
     let state: SyncState
     let detail: String?
     let progress: TransferProgress?
+    /// When the latest transfer of any account ended, if the detail line says it.
+    var lastChange: Date?
     /// Said beside any state: a more urgent one must not hide the button.
     var awaitsImport = false
     var hasAskedMacOS = false
@@ -40,6 +42,9 @@ extension StatusContent {
         self.state = state
         detail = (state == .databaseProblem ? work : nil) ?? model.startupProblem ?? StatusText.detail(state, progress: model.transfers, context: context)
         progress = StatusText.showsTransfers(state) ? model.transfers : nil
+        if state == .upToDate {
+            lastChange = model.sessions.flatMap(\.recentTransfers).latestChange
+        }
         canAddAccount = model.canAddAccount
         let waiting = model.sessions.filter { $0.status.isAwaitingImport && $0.databaseProblem == nil }
         awaitsImport = !waiting.isEmpty
@@ -60,13 +65,28 @@ struct StatusSummary: View {
             VStack(alignment: .leading) {
                 Text(StatusText.title(content.state)).font(.headline)
                 if let detail = content.detail {
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    line(detail)
+                } else if let lastChange = content.lastChange {
+                    // The age grows while nothing else changes.
+                    TimelineView(.everyMinute) { timeline in
+                        line(lastChangeText(lastChange, now: timeline.date))
+                    }
                 }
             }
             // A button, as around this in the panel, centers wrapped lines.
             .multilineTextAlignment(.leading)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func lastChangeText(_ date: Date, now: Date) -> String {
+        var context = StatusText.Context()
+        context.lastChange = date
+        return StatusText.detail(.upToDate, progress: nil, context: context, now: now) ?? ""
     }
 
     private var color: Color {

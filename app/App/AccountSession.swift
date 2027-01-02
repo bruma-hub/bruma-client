@@ -70,6 +70,8 @@ struct AccountServices {
     @ObservationIgnored private var formerPasswordReleases: [@MainActor () async -> Void] = []
     /// What repairs could not keep, until `dismissDatabaseLosses` says that it was shown.
     private(set) var databaseLosses: DatabaseProblem.Losses?
+    /// The latest first, as the engine last told it.
+    private(set) var recentTransfers: [RecentTransfer] = []
     /// A renewed connection would drop the answer the engine still works on.
     private var isAnsweringDatabase = false
     private var endedDatabaseAnswers = 0
@@ -735,10 +737,18 @@ struct AccountServices {
     func engineReported(_ activity: EngineActivity) {
         engineStatus.reported(activity)
         if activity == .failed { engineFailuresChanged() }
+        // Transfers ended since the last time, which announce nothing else.
+        if activity == .idle { Task { await readRecentTransfers() } }
     }
 
     func engineFailuresChanged() {
         if isConnected { Task { await readFailures() } }
+    }
+
+    /// Without an answer the former list stays.
+    func readRecentTransfers() async {
+        guard isConnected, let engine, let list = await engine.recentTransfers(), list != recentTransfers else { return }
+        recentTransfers = list
     }
 
     private func readFailures() async {
@@ -755,6 +765,8 @@ struct AccountServices {
             await readDatabaseLosses(engine)
         }
         await checkUnsentItems()
+        // Last, because an engine that does not know the request does not answer it.
+        await readRecentTransfers()
     }
 
     private func forgetUncountedItems() {

@@ -16,6 +16,7 @@ final class EnginePeer: NSObject, NSXPCListenerDelegate, EngineService, ClientCo
         var serverVersion: String?
         var countedItems: [String] = []
         var pagesShown = 0
+        var recent = TransferRecordList(records: [])
         var pendingActions = PendingActions(operations: [], cancelledUploads: [], questions: [])
         var cancellation: (OperationCancellation, (any Error)?) = (.cancelled, nil)
         var cancelled: [String] = []
@@ -134,6 +135,10 @@ final class EnginePeer: NSObject, NSXPCListenerDelegate, EngineService, ClientCo
 
     func getPendingActions(completionHandler: (@Sendable (PendingActions?) -> Void)?) {
         completionHandler?(state.withLock { $0.pendingActions })
+    }
+
+    func getRecentTransfers(completionHandler: (@Sendable (TransferRecordList?) -> Void)?) {
+        completionHandler?(state.withLock { $0.recent })
     }
 
     func cancelOperation(

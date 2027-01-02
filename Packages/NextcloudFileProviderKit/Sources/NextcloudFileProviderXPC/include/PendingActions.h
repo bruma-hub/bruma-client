@@ -184,6 +184,9 @@ NS_SWIFT_SENDABLE
 /** When it failed the last time. Nil while it runs. */
 @property (nonatomic, readonly, copy, nullable) NSDate *waitingSince;
 @property (nonatomic, readonly) BOOL canBeCancelled;
+/** How much of the file a running upload or download moved, and its size. Both 0 when that is not known. */
+@property (nonatomic, readonly) int64_t completedBytes;
+@property (nonatomic, readonly) int64_t totalBytes;
 
 - (instancetype)initWithItemIdentifier:(NSString *)itemIdentifier
                              operation:(SyncOperationKind)operation
@@ -192,6 +195,15 @@ NS_SWIFT_SENDABLE
                                   path:(nullable NSString *)path
                           waitingSince:(nullable NSDate *)waitingSince
                         canBeCancelled:(BOOL)canBeCancelled;
+- (instancetype)initWithItemIdentifier:(NSString *)itemIdentifier
+                             operation:(SyncOperationKind)operation
+                               purpose:(QueuedOperationPurpose)purpose
+                                  name:(NSString *)name
+                                  path:(nullable NSString *)path
+                          waitingSince:(nullable NSDate *)waitingSince
+                        canBeCancelled:(BOOL)canBeCancelled
+                        completedBytes:(int64_t)completedBytes
+                            totalBytes:(int64_t)totalBytes;
 - (nullable instancetype)initWithCoder:(NSCoder *)coder;
 - (instancetype)init NS_UNAVAILABLE;
 
@@ -252,6 +264,54 @@ NS_SWIFT_SENDABLE
                          questions:(NSArray<PendingQuestion *> *)questions
                   waitingItemCount:(NSInteger)waitingItemCount
                      questionCount:(NSInteger)questionCount;
+- (nullable instancetype)initWithCoder:(NSCoder *)coder;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+/** What a finished transfer did. The list of the extension stores these values, so they never change. */
+typedef NS_ENUM(NSInteger, TransferKind) {
+    TransferKindUploaded = 1,
+    TransferKindDownloaded = 2,
+    TransferKindDeleted = 3,
+    TransferKindDatabaseRepaired = 4
+};
+
+/**
+ * @brief An upload, download or deletion this Mac finished, or a repair of the sync information.
+ */
+NS_SWIFT_SENDABLE
+@interface TransferRecord : NSObject <NSSecureCoding>
+
+/** Empty for a repair. */
+@property (nonatomic, readonly, copy) NSString *itemIdentifier;
+@property (nonatomic, readonly) TransferKind kind;
+/** Empty for a repair. */
+@property (nonatomic, readonly, copy) NSString *name;
+/** Relative to the account's top-level folder, nil if it is not known or the item was deleted. */
+@property (nonatomic, readonly, copy, nullable) NSString *path;
+@property (nonatomic, readonly, copy) NSDate *date;
+
+- (instancetype)initWithItemIdentifier:(NSString *)itemIdentifier
+                                  kind:(TransferKind)kind
+                                  name:(NSString *)name
+                                  path:(nullable NSString *)path
+                                  date:(NSDate *)date;
+- (nullable instancetype)initWithCoder:(NSCoder *)coder;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+/**
+ * @brief The latest finished transfers of one domain.
+ */
+NS_SWIFT_SENDABLE
+@interface TransferRecordList : NSObject <NSSecureCoding>
+
+/** The latest first. */
+@property (nonatomic, readonly, copy) NSArray<TransferRecord *> *records;
+
+- (instancetype)initWithRecords:(NSArray<TransferRecord *> *)records;
 - (nullable instancetype)initWithCoder:(NSCoder *)coder;
 - (instancetype)init NS_UNAVAILABLE;
 

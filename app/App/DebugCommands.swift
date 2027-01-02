@@ -141,6 +141,8 @@
                 /// Nil while it is in progress.
                 let waitingSince: Date?
                 let canCancel: Bool
+                /// Of a running transfer, if they are known.
+                let completedBytes, totalBytes: Int64?
 
                 init(_ item: QueueItem) {
                     id = item.id
@@ -153,6 +155,19 @@
                     }
                     waitingSince = if case let .waiting(date) = item.state { date } else { nil }
                     canCancel = item.canCancel
+                    completedBytes = item.transferred?.completed
+                    totalBytes = item.transferred?.total
+                }
+            }
+
+            struct Recent: Encodable {
+                let id, kind, name: String
+                let path: String?
+                let date: Date
+
+                init(_ transfer: RecentTransfer) {
+                    (id, name, path, date) = (transfer.id, transfer.name, transfer.path, transfer.date)
+                    kind = "\(transfer.kind)"
                 }
             }
 
@@ -186,6 +201,7 @@
             var database: Database?
             var lostInRepair: [String]?
             var queue: [Item]?
+            var recent: [Recent]?
             var onlyOnThisMac: [OnlyHere]?
             var questions: [Question]?
             /// The ones that are not held for a question.
@@ -205,6 +221,8 @@
                     )
                 }
                 queue.lostInRepair = session.databaseLosses?.phrases
+                await session.readRecentTransfers()
+                queue.recent = session.recentTransfers.map(Queue.Recent.init)
                 do {
                     queue.queue = try await session.pendingActions.items().map(Queue.Item.init)
                     queue.onlyOnThisMac = try await session.pendingActions.onlyHere().map {

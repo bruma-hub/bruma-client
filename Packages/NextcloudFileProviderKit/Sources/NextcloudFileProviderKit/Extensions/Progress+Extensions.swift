@@ -31,6 +31,13 @@ extension Progress {
         }
     }
 
+    /// Takes the byte counts of a running transfer, and marks this progress as one which counts bytes, not items.
+    func showBytes(of transfer: Progress) {
+        kind = .file
+        totalUnitCount = transfer.totalUnitCount
+        completedUnitCount = transfer.completedUnitCount
+    }
+
     func copyOfCurrentState(includeHandlers: Bool = false) -> Progress {
         let newProgress = Progress()
         copyCurrentStateToProgress(newProgress, includeHandlers: includeHandlers)

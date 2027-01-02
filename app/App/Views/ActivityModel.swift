@@ -45,6 +45,7 @@ import Observation
             account.databaseLosses = session.databaseLosses
             account.isAwaitingImport = status.isAwaitingImport
             account.hasAskedMacOS = session.hasAskedMacOS
+            account.recent = session.recentTransfers
             return account
         }
         return ActivityRow.rows(
@@ -69,6 +70,7 @@ import Observation
                 questions: (try? await actions.questions()) ?? [], queue: (try? await actions.items()) ?? [],
                 onlyHere: (try? await actions.onlyHere()) ?? []
             )
+            await session.readRecentTransfers()
             if Task.isCancelled { return }
             lists[session.id] = fetched
         }

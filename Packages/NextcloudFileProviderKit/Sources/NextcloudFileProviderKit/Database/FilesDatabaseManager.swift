@@ -68,6 +68,9 @@ public final class FilesDatabaseManager: Sendable {
         database.storeIdentity
     }
 
+    /// Whether opening it repaired the file without losing a row.
+    let wasRepaired: Bool
+
     /// Location of the database file, `nil` when the database lives in memory.
     let databaseURL: URL?
 
@@ -166,9 +169,12 @@ public final class FilesDatabaseManager: Sendable {
             throw OpenError.importFailed(realmLocation)
         }
 
+        var repaired = false
+
         if hasFile, domainDefaults.damagedDatabasePath == databaseLocation.path {
             try Self.repairWithoutLoss(at: databaseLocation, logger: logger)
             domainDefaults.damagedDatabasePath = nil
+            repaired = true
         }
 
         let isReplacement = domainDefaults.latestSeenDatabaseVersion != nil
@@ -183,7 +189,10 @@ public final class FilesDatabaseManager: Sendable {
         } catch let OpenError.openFailed(_, underlying) where DatabaseHealth.isDamage(underlying) {
             try Self.repairWithoutLoss(at: databaseLocation, logger: logger)
             database = try open()
+            repaired = true
         }
+
+        wasRepaired = repaired
 
         // Its setter only writes to `UserDefaults`, which any thread may.
         nonisolated(unsafe) let damageMarker = domainDefaults

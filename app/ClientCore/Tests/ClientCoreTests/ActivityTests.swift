@@ -287,4 +287,96 @@ struct ActivityTests {
         struct Unexplained: Error {}
         #expect(ActionMessage.text(for: Unexplained()) == "This did not work. Try again in a moment.")
     }
+
+    private func transfer(_ id: String, _ kind: RecentTransfer.Kind = .uploaded, minutesAgo: Double = 2, name: String = "Plan.pdf") -> RecentTransfer {
+        let path = kind == .deleted || kind == .databaseRepaired ? nil : "Docs/\(name)"
+        return RecentTransfer(id: id, kind: kind, name: name, path: path, date: date.addingTimeInterval(-60 * minutesAgo))
+    }
+
+    private func running(_ completed: Int64, of total: Int64, kind: QueueItem.Kind = .upload) -> ActivityRow? {
+        rows {
+            var item = QueueItem(id: "1", name: "c", path: "c", state: .inProgress, kind: kind)
+            item.transferred = TransferredBytes(completed: completed, total: total)
+            $0.queue = [item]
+        }.first
+    }
+
+    @Test func aRunningRowSaysHowFarItIs() {
+        #expect(running(34_000_000, of: 80_000_000)?.detail == "Uploading — 34 of 80 MB")
+        #expect(running(34_000_000, of: 80_000_000)?.fraction == 0.425)
+        #expect(running(34_000_000, of: 80_000_000, kind: .download)?.detail == "Downloading — 34 of 80 MB")
+        #expect(running(90_000_000, of: 80_000_000)?.detail == "Uploading — 80 of 80 MB")
+        let unknown = rows { $0.queue = [QueueItem(id: "1", name: "c", path: "c", state: .inProgress, kind: .upload)] }.first
+        #expect(unknown?.detail == "Uploading")
+        #expect(unknown?.fraction == nil)
+    }
+
+    @Test func bytesInDifferentUnitsKeepBoth() {
+        #expect(running(900_000, of: 1_200_000)?.detail == "Uploading — 900 kB of 1.2 MB")
+    }
+
+    @Test func nothingTransferredYetIsAPlainZero() {
+        #expect(running(0, of: 80_000_000)?.detail == "Uploading — 0 of 80 MB")
+    }
+
+    @Test func aRepairIsNoChangeOfAFile() {
+        let transfers = [transfer("a", minutesAgo: 5), transfer("", .databaseRepaired, minutesAgo: 1), transfer("b", .deleted, minutesAgo: 3)]
+
+        #expect(transfers.latestChange == date.addingTimeInterval(-180))
+        #expect([transfer("", .databaseRepaired)].latestChange == nil)
+    }
+
+    @Test func recentIsTheLatestFirstAcrossAccounts() {
+        var ana = AccountActivity(id: UUID(), name: "Ana")
+        var ben = AccountActivity(id: UUID(), name: "Ben")
+        ana.recent = (0 ..< 30).map { transfer("a\($0)", minutesAgo: Double(2 * $0 + 2)) }
+        ben.recent = (0 ..< 30).map { transfer("b\($0)", .downloaded, minutesAgo: Double(2 * $0 + 3)) }
+
+        let rows = ActivityRow.rows(of: [ana, ben], now: date)
+
+        #expect(rows.count == 50)
+        #expect(rows.allSatisfy { $0.section == .recent })
+        #expect(rows.prefix(3).map(\.itemIdentifier) == ["a0", "b0", "a1"])
+        #expect(rows.prefix(2).map(\.detail) == ["Uploaded 2 minutes ago — Ana", "Downloaded 3 minutes ago — Ben"])
+    }
+
+    @Test func aRepairIsListedUnderTheNameOfItsAccount() {
+        var account = AccountActivity(id: UUID(), name: "Ana")
+        account.recent = [transfer("", .databaseRepaired, minutesAgo: 24 * 60, name: "")]
+
+        let row = ActivityRow.rows(of: [account], now: date).first
+
+        #expect(row?.name == "Ana")
+        #expect(row?.detail == "Sync information repaired 1 day ago")
+        #expect(row?.itemIdentifier == nil)
+        #expect(row?.buttons.isEmpty == true)
+    }
+
+    @Test func aDeletedFileOffersNeitherFinderNorBrowser() {
+        var account = AccountActivity(id: UUID(), name: "Ana")
+        account.recent = [transfer("00000042ocabc", .deleted)]
+
+        let row = ActivityRow.rows(of: [account], now: date).first
+
+        #expect(row?.detail == "Deleted 2 minutes ago")
+        #expect(row?.buttons.isEmpty == true)
+        #expect(row?.browserFileID == nil)
+    }
+
+    @Test func theBrowserLinkComesFromAServerIdentifier() {
+        var account = AccountActivity(id: UUID(), name: "Ana")
+        account.recent = [transfer("00000042ocabc"), transfer("7F3A9C1E-0000-4000-8000-000000000000", minutesAgo: 3)]
+
+        let rows = ActivityRow.rows(of: [account], now: date)
+
+        #expect(rows.map(\.browserFileID) == ["42", nil])
+        #expect(rows.map { $0.buttons.map(\.action) } == [[.showInFinder], [.showInFinder]])
+    }
+
+    @Test func aTimeAheadOfTheClockReadsJustNow() {
+        var account = AccountActivity(id: UUID(), name: "Ana")
+        account.recent = [transfer("a", minutesAgo: -5), transfer("b", minutesAgo: 0.5)]
+
+        #expect(ActivityRow.rows(of: [account], now: date).map(\.detail) == ["Uploaded just now", "Uploaded just now"])
+    }
 }

@@ -279,6 +279,26 @@ struct EngineConnectionTests {
         )
     }
 
+    @Test func recentTransfersAndBytesArriveFromTheEngine() async throws {
+        let date = Date(timeIntervalSinceReferenceDate: 0)
+        peer.state.withLock {
+            $0.recent = TransferRecordList(records: [
+                TransferRecord(itemIdentifier: "a", kind: .uploaded, name: "a.txt", path: "Docs/a.txt", date: date),
+                // From a newer engine.
+                TransferRecord(itemIdentifier: "c", kind: TransferKind(rawValue: 99)!, name: "c.txt", path: nil, date: date),
+            ])
+            $0.pendingActions = PendingActions(operations: [QueuedOperation(
+                itemIdentifier: "b", operation: .fetch, purpose: .download, name: "b.txt", path: nil, waitingSince: nil, canBeCancelled: true,
+                completedBytes: 34, totalBytes: 80
+            )], cancelledUploads: [], questions: [])
+        }
+        let connection = try await connect()
+
+        #expect(await connection.recentTransfers() == [RecentTransfer(id: "a", kind: .uploaded, name: "a.txt", path: "Docs/a.txt", date: date)])
+        #expect(try await connection.runningDownloads().map(\.transferred) == [TransferredBytes(completed: 34, total: 80)])
+        connection.invalidate()
+    }
+
     @Test func theListArrivesWithReasonsAndTotal() async throws {
         let connection = try await connect()
         peer.state.withLock {

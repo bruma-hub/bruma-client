@@ -25,6 +25,7 @@ public struct AccountActivity: Sendable {
     /// macOS has not read the folder again.
     public var isAwaitingImport = false
     public var hasAskedMacOS = false
+    public var recent: [RecentTransfer] = []
 
     public init(id: UUID, name: String) {
         self.id = id
@@ -60,13 +61,14 @@ public struct ActivityButton: Hashable, Sendable {
 /// One row of Sync Activity.
 public struct ActivityRow: Identifiable, Hashable, Sendable {
     public enum Section: CaseIterable, Sendable {
-        case needsAttention, inProgress, waiting, onlyOnThisMac, staysOnThisMac
+        case needsAttention, inProgress, waiting, recent, onlyOnThisMac, staysOnThisMac
 
         public var title: String {
             switch self {
                 case .needsAttention: "Needs Attention"
                 case .inProgress: "In Progress"
                 case .waiting: "Waiting"
+                case .recent: "Recent"
                 case .onlyOnThisMac: "Only on This Mac"
                 case .staysOnThisMac: "Not Synced on Purpose"
             }
@@ -87,12 +89,16 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
     /// Nil if it cannot be canceled.
     public var cancel: ActivityAction?
     public var isQuota = false
+    /// How much of a running transfer is done, from 0 to 1.
+    public var fraction: Double?
+    /// The number by which the server's web pages know the file.
+    public var browserFileID: String?
 
     /// In the order of the sections.
     ///
     /// - Parameter appProblems: What concerns the list of accounts or of preserved files.
     public static func rows(
-        of accounts: [AccountActivity], preserved: [PreservedFiles] = [], appProblems: [String] = []
+        of accounts: [AccountActivity], preserved: [PreservedFiles] = [], appProblems: [String] = [], now: Date = .now
     ) -> [ActivityRow] {
         var rows = appProblems.enumerated().map { index, problem in
             ActivityRow(id: "app-\(index)", section: .needsAttention, name: "Accounts", detail: problem)
@@ -104,6 +110,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             }
             rows += own
         }
+        rows += recentRows(of: accounts, now: now)
         // After the accounts: these rows ask for nothing, and many of them push a question out of sight.
         rows += preserved.map { files in
             // Equal names of different servers cannot be told apart by their names.
@@ -112,6 +119,28 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             return row(for: files, account: name ?? "“\(files.accountName)”")
         }
         return Section.allCases.flatMap { section in rows.filter { $0.section == section } }
+    }
+
+    /// One list for all accounts, the latest first.
+    private static func recentRows(of accounts: [AccountActivity], now: Date) -> [ActivityRow] {
+        let transfers = accounts.flatMap { account in account.recent.map { (account: account, transfer: $0) } }
+        return transfers.sorted { $0.transfer.date > $1.transfer.date }.prefix(50).map { account, transfer in
+            let isRepair = transfer.kind == .databaseRepaired
+            let verb = switch transfer.kind {
+                case .uploaded: "Uploaded"
+                case .downloaded: "Downloaded"
+                case .deleted: "Deleted"
+                case .databaseRepaired: "Sync information repaired"
+            }
+            var row = item(
+                "recent", account, section: .recent, name: isRepair ? account.name : transfer.name,
+                path: transfer.kind == .deleted || isRepair ? nil : transfer.path, identifier: isRepair ? nil : transfer.id,
+                detail: "\(verb) \(age(of: transfer.date, now: now))"
+            )
+            if transfer.kind == .deleted { row.browserFileID = nil }
+            if accounts.count > 1, row.name != account.name { row.detail += " — \(account.name)" }
+            return row
+        }
     }
 
     private static func ownRows(of account: AccountActivity) -> [ActivityRow] {
@@ -187,6 +216,8 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
                 // That it waits for the server is what the row's own text says best.
                 detail: problem.flatMap { $0.waitsForServer ? nil : $0.reason } ?? detail(of: queueItem)
             )
+            if queueItem.state == .inProgress { row.fraction = queueItem.transferred?.fraction }
+            if isDeletion { row.browserFileID = nil }
             if queueItem.canCancel { row.cancel = .cancel }
             // A call that runs and one that waits can be listed for the same thing; the running one comes first.
             return queueRows.insert(row.id).inserted ? row : nil
@@ -229,7 +260,19 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             path: path, itemIdentifier: identifier, detail: detail
         )
         if path != nil { row.buttons = [ActivityButton(title: "Show in Finder", action: .showInFinder)] }
+        row.browserFileID = browserFileID(of: identifier)
         return row
+    }
+
+    /// The server makes an item's identifier from its file ID, padded to eight digits, and the instance ID.
+    private static func browserFileID(of identifier: String?) -> String? {
+        guard let identifier else { return nil }
+        let digits = identifier.prefix { $0.isASCII && $0.isNumber }
+        let instance = identifier.dropFirst(digits.count)
+        guard digits.count >= 8, let number = Int(digits), instance.first?.isLetter == true,
+              instance.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) })
+        else { return nil }
+        return String(number)
     }
 
     private static func row(for question: Question, in account: AccountActivity) -> ActivityRow {
@@ -241,6 +284,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             account: account.id, name: question.name, path: question.path, itemIdentifier: question.id,
             detail: question.text
         )
+        row.browserFileID = browserFileID(of: question.id)
         row.buttons = question.choices.map { choice in
             let action: ActivityAction = switch choice {
                 case .saveACopy: .saveACopy
@@ -343,9 +387,10 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
 
     private static func detail(of item: QueueItem) -> String {
         if item.state == .inProgress {
+            let bytes = item.transferred.flatMap { $0.total > 0 ? " — \($0.text)" : nil } ?? ""
             return switch item.kind {
-                case .download: "Downloading"
-                case .upload: "Uploading"
+                case .download: "Downloading" + bytes
+                case .upload: "Uploading" + bytes
                 case .deletion: "Deleting"
                 case .change: "Saving changes"
             }

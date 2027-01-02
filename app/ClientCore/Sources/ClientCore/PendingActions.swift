@@ -27,14 +27,17 @@ public struct QueueItem: Identifiable, Hashable, Sendable {
     public let state: State
     public let kind: Kind
     public let canCancel: Bool
+    /// Nil if the bytes of the running transfer are not known.
+    public var transferred: TransferredBytes?
 
-    public init(id: String, name: String, path: String, state: State, kind: Kind = .download, canCancel: Bool = true) {
+    public init(id: String, name: String, path: String, state: State, kind: Kind = .download, canCancel: Bool = true, transferred: TransferredBytes? = nil) {
         self.id = id
         self.name = name
         self.path = path
         self.state = state
         self.kind = kind
         self.canCancel = canCancel
+        self.transferred = transferred
     }
 }
 

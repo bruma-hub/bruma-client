@@ -127,6 +127,18 @@
                                   path:(NSString *)path
                           waitingSince:(NSDate *)waitingSince
                         canBeCancelled:(BOOL)canBeCancelled {
+    return [self initWithItemIdentifier:itemIdentifier operation:operation purpose:purpose name:name path:path waitingSince:waitingSince canBeCancelled:canBeCancelled completedBytes:0 totalBytes:0];
+}
+
+- (instancetype)initWithItemIdentifier:(NSString *)itemIdentifier
+                             operation:(SyncOperationKind)operation
+                               purpose:(QueuedOperationPurpose)purpose
+                                  name:(NSString *)name
+                                  path:(NSString *)path
+                          waitingSince:(NSDate *)waitingSince
+                        canBeCancelled:(BOOL)canBeCancelled
+                        completedBytes:(int64_t)completedBytes
+                            totalBytes:(int64_t)totalBytes {
     self = [super init];
     if (self) {
         _itemIdentifier = [itemIdentifier copy];
@@ -136,6 +148,8 @@
         _path = [path copy];
         _waitingSince = [waitingSince copy];
         _canBeCancelled = canBeCancelled;
+        _completedBytes = completedBytes;
+        _totalBytes = totalBytes;
     }
     return self;
 }
@@ -152,7 +166,9 @@
                                    name:name
                                    path:[coder decodeObjectOfClass:NSString.class forKey:@"path"]
                            waitingSince:[coder decodeObjectOfClass:NSDate.class forKey:@"waitingSince"]
-                         canBeCancelled:[coder decodeBoolForKey:@"canBeCancelled"]];
+                         canBeCancelled:[coder decodeBoolForKey:@"canBeCancelled"]
+                         completedBytes:[coder decodeInt64ForKey:@"completedBytes"]
+                             totalBytes:[coder decodeInt64ForKey:@"totalBytes"]];
 }
 
 - (void)encodeWithCoder:(NSCoder *)coder {
@@ -163,6 +179,8 @@
     [coder encodeObject:self.path forKey:@"path"];
     [coder encodeObject:self.waitingSince forKey:@"waitingSince"];
     [coder encodeBool:self.canBeCancelled forKey:@"canBeCancelled"];
+    [coder encodeInt64:self.completedBytes forKey:@"completedBytes"];
+    [coder encodeInt64:self.totalBytes forKey:@"totalBytes"];
 }
 
 @end
@@ -269,6 +287,80 @@
     [coder encodeObject:self.questions forKey:@"questions"];
     [coder encodeInteger:self.waitingItemCount forKey:@"waitingItemCount"];
     [coder encodeInteger:self.questionCount forKey:@"questionCount"];
+}
+
+@end
+
+@implementation TransferRecord
+
++ (BOOL)supportsSecureCoding {
+    return YES;
+}
+
+- (instancetype)initWithItemIdentifier:(NSString *)itemIdentifier
+                                  kind:(TransferKind)kind
+                                  name:(NSString *)name
+                                  path:(NSString *)path
+                                  date:(NSDate *)date {
+    self = [super init];
+    if (self) {
+        _itemIdentifier = [itemIdentifier copy];
+        _kind = kind;
+        _name = [name copy];
+        _path = [path copy];
+        _date = [date copy];
+    }
+    return self;
+}
+
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    NSString *itemIdentifier = [coder decodeObjectOfClass:NSString.class forKey:@"itemIdentifier"];
+    NSString *name = [coder decodeObjectOfClass:NSString.class forKey:@"name"];
+    NSDate *date = [coder decodeObjectOfClass:NSDate.class forKey:@"date"];
+    if (!itemIdentifier || !name || !date) {
+        return nil;
+    }
+    return [self initWithItemIdentifier:itemIdentifier
+                                   kind:[coder decodeIntegerForKey:@"kind"]
+                                   name:name
+                                   path:[coder decodeObjectOfClass:NSString.class forKey:@"path"]
+                                   date:date];
+}
+
+- (void)encodeWithCoder:(NSCoder *)coder {
+    [coder encodeObject:self.itemIdentifier forKey:@"itemIdentifier"];
+    [coder encodeInteger:self.kind forKey:@"kind"];
+    [coder encodeObject:self.name forKey:@"name"];
+    [coder encodeObject:self.path forKey:@"path"];
+    [coder encodeObject:self.date forKey:@"date"];
+}
+
+@end
+
+@implementation TransferRecordList
+
++ (BOOL)supportsSecureCoding {
+    return YES;
+}
+
+- (instancetype)initWithRecords:(NSArray<TransferRecord *> *)records {
+    self = [super init];
+    if (self) {
+        _records = [records copy];
+    }
+    return self;
+}
+
+- (instancetype)initWithCoder:(NSCoder *)coder {
+    NSArray<TransferRecord *> *records = [coder decodeArrayOfObjectsOfClass:TransferRecord.class forKey:@"records"];
+    if (!records) {
+        return nil;
+    }
+    return [self initWithRecords:records];
+}
+
+- (void)encodeWithCoder:(NSCoder *)coder {
+    [coder encodeObject:self.records forKey:@"records"];
 }
 
 @end

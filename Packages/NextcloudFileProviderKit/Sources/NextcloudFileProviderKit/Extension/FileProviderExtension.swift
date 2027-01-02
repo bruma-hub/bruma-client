@@ -33,6 +33,7 @@ import OSLog
     let createUploadJournalCleanup: CreateUploadJournalCleanup
     let failureLog: FailureLog
     let runningOperations = RunningOperations()
+    let recentTransfers: RecentTransfers
     /// How long canceling waits for a call, or for the server, before it answers with what it knows.
     var cancelPatience: Duration = .seconds(3)
 
@@ -307,6 +308,7 @@ import OSLog
         self.ncKit = ncKit
         self.rateLimit = rateLimit
         self.databaseDirectory = databaseDirectory
+        recentTransfers = RecentTransfers(file: Self.recentTransfersFile(databaseDirectory: databaseDirectory, domain: domain.identifier), log: log)
         self.makeDAVValidationSession = makeDAVValidationSession
         self.clientCodeRequirement = clientCodeRequirement
         let replacedHTTPCache = Self.replacedHTTPCache
@@ -335,6 +337,7 @@ import OSLog
         blockSyncObservation?.invalidate()
         blockSyncObservation = nil
         failureLog.stopObserving()
+        recentTransfers.close()
         // The running drain nudges through this instance's manager and database, so it stops; what is still pending waits for the next enqueue's drain.
         AncestorRefreshCoalescer.shared(for: domain.identifier).cancel()
         dbManager?.lockEndSignal.stop()
@@ -486,7 +489,7 @@ import OSLog
         }
 
         let progress = Progress()
-        runningOperations.begin(operation)
+        runningOperations.begin(operation, progress: progress)
 
         Task {
             let (localUrl, updatedItem, error) = await NetworkOperationCancellation(log: log).run(progress: progress) { cancellation in
@@ -494,6 +497,9 @@ import OSLog
             }
             failureLog.record(error, of: operation)
             runningOperations.end(operation)
+            if error == nil, let updatedItem, let ncAccount {
+                noteDownload(of: updatedItem, account: ncAccount)
+            }
             if (error as? NSFileProviderError)?.code == .noSuchItem {
                 contentsReads.withLock { if $0[itemIdentifier] == .running { $0[itemIdentifier] = .confirmedMissing } }
             }
@@ -621,7 +627,7 @@ import OSLog
         createUploadJournalCleanup.createStarted()
         Task {
             defer { createUploadJournalCleanup.createFinished() }
-            let change = OfferedChange(operation: operation, baseVersion: nil, contents: url, progress: progress, server: ServerAccess(remote), isImported: options.contains(.mayAlreadyExist))
+            let change = OfferedChange(operation: operation, baseVersion: nil, contents: url, progress: progress, server: serverAccess(for: operation.item, account: ncAccount, dbManager: dbManager), isImported: options.contains(.mayAlreadyExist))
             do {
                 _ = try await admit(change, in: dbManager)
             } catch {
@@ -754,7 +760,7 @@ import OSLog
         Task {
             let unsentEdit = offeredContents == nil ? dbManager.unsentEdit(of: identifier.rawValue) : nil
             let change = OfferedChange(
-                operation: operation, baseVersion: baseVersion.contentVersion, contents: offeredContents, progress: progress, server: ServerAccess(remote),
+                operation: operation, baseVersion: baseVersion.contentVersion, contents: offeredContents, progress: progress, server: serverAccess(for: identifier, account: ncAccount, dbManager: dbManager),
                 canBeMissing: !changedFields.contains(.contents) && item.contentType?.conforms(to: .directory) != true, unsentEdit: unsentEdit,
                 putsInTrash: changedFields.contains(.parentItemIdentifier) && item.parentItemIdentifier == .trashContainer && dbManager.itemMetadata(identifier)?.isTrashed != true
             )
@@ -989,7 +995,7 @@ import OSLog
         }
 
         let progress = Progress(totalUnitCount: 1)
-        let server = ServerAccess(remote)
+        let server = serverAccess(for: identifier, account: ncAccount, dbManager: dbManager)
         runningOperations.begin(operation, server: server)
         // macOS and the app can ask what runs as soon as there is an answer.
         let completionHandler: @Sendable ((any Error)?) -> Void = { [runningOperations] error in
@@ -1491,6 +1497,9 @@ import OSLog
         }
 
         ignoredFiles = nil
+        if !keepingFailures {
+            recentTransfers.erase()
+        }
         // A database which cannot be used is not written. The app deletes it with the directory of the account.
         let isUnusable = databaseFault.withLock { fault in
             defer { fault = nil }
@@ -1786,6 +1795,10 @@ import OSLog
         credentialLock.withLock {
             guard isCurrent(generation) else { return false }
             dbManager = database
+            recentTransfers.resume()
+            if database.wasRepaired {
+                noteRepairedDatabase()
+            }
             return true
         }
     }

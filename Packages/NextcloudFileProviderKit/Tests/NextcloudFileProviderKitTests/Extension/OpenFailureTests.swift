@@ -52,39 +52,6 @@ private extension UnknownItemFixture {
         try await Set(list().failures.map { "\($0.operation.label) \($0.itemIdentifier)" })
     }
 
-    func createNew(_ name: String = "New.txt", as identifier: String = "template", in parent: String = folderID) async throws -> (any Error)? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try edit.write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
-        return await Self.waitForAnswer { answer in
-            _ = provider.createItem(
-                basedOn: ItemTemplate(identifier, name, in: .init(parent), contentType: .plainText), fields: [.contents, .filename], contents: url, request: NSFileProviderRequest()
-            ) { answer($3) }
-        }
-    }
-
-    func edit(_ identifier: String, name: String) async throws -> (any Error)? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try edit.write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
-        return await Self.waitForAnswer { answer in
-            _ = provider.modifyItem(
-                ItemTemplate(identifier, name, in: .init(folderID), contentType: .plainText),
-                baseVersion: .init(contentVersion: Data("v1".utf8), metadataVersion: Data()),
-                changedFields: [.contents], contents: url, request: NSFileProviderRequest()
-            ) { answer($3) }
-        }
-    }
-
-    func download(_ identifier: String) async -> (any Error)? {
-        await Self.waitForAnswer { answer in
-            _ = provider.fetchContents(for: .init(identifier), version: nil, request: NSFileProviderRequest()) { url, _, error in
-                if let url { try? FileManager.default.removeItem(at: url) }
-                answer(error)
-            }
-        }
-    }
-
     func running() async -> [QueuedOperation] {
         await Self.waitForAnswer { answer in provider.getPendingActions { answer(($0?.operations ?? []).filter { $0.waitingSince == nil }) } }
     }

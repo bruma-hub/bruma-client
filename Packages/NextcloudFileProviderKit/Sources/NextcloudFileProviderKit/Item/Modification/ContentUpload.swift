@@ -280,7 +280,7 @@ struct ContentUpload {
             editChecksum: isConflictCopy ? nil : checksum,
             log: item.logger.log,
             taskHandler: registerTask,
-            progressHandler: { [progress = context.progress] in $0.copyCurrentStateToProgress(progress) },
+            progressHandler: { [progress = context.progress] in progress.showBytes(of: $0) },
             destinationWriteStartHandler: { [attempt, dbManager, isConflictCopy, remotePath, parent = item.parentItemIdentifier] in
                 // A listing can replace the parent while the chunks are in flight.
                 if isConflictCopy, dbManager.parentItemIdentifierFromMetadata(attempt) != parent {

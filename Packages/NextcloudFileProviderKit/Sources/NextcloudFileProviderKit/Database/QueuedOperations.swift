@@ -14,8 +14,10 @@ extension FilesDatabaseManager {
     ///
     func queue(running: [SyncOperation]) throws -> [QueuedOperation] { try queueList(running: running).operations }
 
+    /// - Parameter transferred: The bytes of running calls, by ``SyncOperation/offer``.
+    ///
     /// Of a long queue only the first that wait are listed. Every item which waits is counted, also one which waits to be downloaded.
-    func queueList(running: [SyncOperation]) throws -> (operations: [QueuedOperation], waitingCount: Int) {
+    func queueList(running: [SyncOperation], transferred: [String: (completed: Int64, total: Int64)] = [:]) throws -> (operations: [QueuedOperation], waitingCount: Int) {
         try database.reading { db in
             var listed: Set<String> = []
             var queue: [QueuedOperation] = []
@@ -26,8 +28,10 @@ extension FilesDatabaseManager {
                 guard listed.insert(operation.item.rawValue).inserted else { continue }
                 let (name, path) = try nameAndPath(of: operation, in: db)
                 let purpose: QueuedOperationPurpose = operation.kind == .fetch ? .download : operation.kind == .delete ? .deletion : .upload
+                let bytes = transferred[operation.offer]
                 queue.append(QueuedOperation(
-                    itemIdentifier: operation.item.rawValue, operation: operation.kind, purpose: purpose, name: name, path: path, waitingSince: nil, canBeCancelled: purpose != .deletion
+                    itemIdentifier: operation.item.rawValue, operation: operation.kind, purpose: purpose, name: name, path: path, waitingSince: nil, canBeCancelled: purpose != .deletion,
+                    completedBytes: bytes?.completed ?? 0, totalBytes: bytes?.total ?? 0
                 ))
             }
 

@@ -27,6 +27,13 @@ final class ServerAccess: RemoteInterface {
         var foundEarlierContents = false
     }
 
+    /// What the server confirmed, which is so however the call ends.
+    enum Change: Sendable {
+        case sent(identifier: String?, remotePath: String)
+        /// An item, not leftover chunks.
+        case deleted(remotePath: String)
+    }
+
     private struct State {
         var isClosed = false
         var evidence = Evidence()
@@ -37,8 +44,11 @@ final class ServerAccess: RemoteInterface {
     private let server: any RemoteInterface
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(_ server: any RemoteInterface) {
+    private let onChange: @Sendable (Change) -> Void
+
+    init(_ server: any RemoteInterface, onChange: @escaping @Sendable (Change) -> Void = { _ in }) {
         self.server = server
+        self.onChange = onChange
     }
 
     var isClosed: Bool { state.withLock { $0.isClosed } }
@@ -164,6 +174,9 @@ final class ServerAccess: RemoteInterface {
         )
         let error = result.remoteError
         result.remoteError = end(transfer, with: error, mayHaveArrived: error == .success ? result.ocId?.isEmpty != false : error.isAmbiguousCreateResponse)
+        if result.remoteError == .success {
+            onChange(.sent(identifier: result.ocId.flatMap { $0.isEmpty ? nil : $0 }, remotePath: remotePath))
+        }
         return result
     }
 
@@ -210,6 +223,9 @@ final class ServerAccess: RemoteInterface {
             // An earlier attempt can be putting together what is in the folder.
             if !evidence.hasEarlierAttempt { await server.discardUploads([remoteChunkStoreFolderName], of: account) }
         }
+        if result.failure == nil {
+            onChange(.sent(identifier: result.file.flatMap { $0.ocId.isEmpty ? nil : $0.ocId }, remotePath: remotePath))
+        }
         return result
     }
 
@@ -225,6 +241,9 @@ final class ServerAccess: RemoteInterface {
         guard !isClosed else { return (account.ncKitAccount, nil, .uploadStopped) }
         let result = await server.delete(remotePath: remotePath, account: account, options: options, taskHandler: taskHandler)
         note(unansweredWrite: result.error)
+        if result.error == .success, !remotePath.hasPrefix("\(account.serverUrl)/remote.php/dav/uploads/") {
+            onChange(.deleted(remotePath: remotePath))
+        }
         return result
     }
 

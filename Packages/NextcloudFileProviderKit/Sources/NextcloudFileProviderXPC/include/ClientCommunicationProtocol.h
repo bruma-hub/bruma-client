@@ -114,6 +114,11 @@
 - (void)getPendingActionsWithCompletionHandler:(void (NS_SWIFT_SENDABLE ^)(PendingActions *actions))completionHandler;
 
 /**
+ * @brief Get what this Mac uploaded, downloaded and deleted lately.
+ */
+- (void)getRecentTransfersWithCompletionHandler:(void (NS_SWIFT_SENDABLE ^)(TransferRecordList *list))completionHandler;
+
+/**
  * @brief Cancel an operation of the queue.
  *
  * An upload, running or waiting: nothing more is sent, and the item is listed as a CancelledUpload. If all of it was sent already, the answer waits for the server's, which can take minutes.

@@ -100,11 +100,18 @@
             account.problems = [SyncProblem(path: "Site.mov", name: "Site.mov", reason: "There is not enough storage on the server.", isQuota: true, itemIdentifier: "4")]
             account.queue = [
                 QueueItem(id: "4", name: "Site.mov", path: "Site.mov", state: .waiting(since: date), kind: .upload),
-                QueueItem(id: "5", name: "A drawing with a very long name, revision 14, final.zip", path: "a.zip", state: .inProgress),
+                QueueItem(
+                    id: "5", name: "A drawing with a very long name, revision 14, final.zip", path: "a.zip", state: .inProgress,
+                    transferred: TransferredBytes(completed: 34_000_000, total: 80_000_000)
+                ),
                 QueueItem(id: "6", name: "Minutes.txt", path: "Minutes.txt", state: .waiting(since: date)),
             ]
             account.onlyHere = [OnlyHere(id: "7", name: "Notes.txt", path: "Notes.txt", revision: 1, date: date)]
             account.excluded = [SyncProblem(path: "Old.app", name: "Old.app", reason: "Packages are not synced.")]
+            account.recent = [
+                RecentTransfer(id: "8", kind: .uploaded, name: "Report.pdf", path: "Report.pdf", date: .now.addingTimeInterval(-120)),
+                RecentTransfer(id: "9", kind: .deleted, name: "Draft.txt", path: nil, date: .now.addingTimeInterval(-3600)),
+            ]
             let preserved = PreservedFiles(
                 accountName: "Former account", server: "old.example.com",
                 location: URL(filePath: "/Users/ana/Library/CloudStorage/Former (12-31-26)")
@@ -226,12 +233,14 @@
 
         private static func panel(_ content: StatusContent, rows: [ActivityRow] = [], showsActivity: Bool = false) -> AnyView {
             AnyView(StatusPanel(content: content, actions: PanelActions(), showsActivity: showsActivity) {
-                SyncActivityList(rows: rows, state: content.state)
+                SyncActivityList(rows: rows, state: content.state, hasAccount: content.state != .noAccount)
             })
         }
 
         private static func window(_ content: StatusContent, rows: [ActivityRow]) -> AnyView {
-            AnyView(SyncStatusView(content: content) { SyncActivityList(rows: rows, state: content.state) }
+            AnyView(SyncStatusView(content: content) {
+                SyncActivityList(rows: rows, state: content.state, hasAccount: content.state != .noAccount)
+            }
                 .frame(width: 520, height: 600))
         }
 

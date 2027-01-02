@@ -7,16 +7,18 @@ import UniformTypeIdentifiers
 
 struct SyncActivityList: View {
     let rows: [ActivityRow]
-    /// Shown when there is nothing else to show.
+    /// Shown when there is no account and nothing else to show.
     let state: SyncState
+    var hasAccount = false
     var busy: Set<String> = []
     var messages: [String: String] = [:]
     var perform: (ActivityAction, ActivityRow) -> Void = { _, _ in }
     /// Tries what waits for room on the server.
     var retry: () -> Void = {}
+    var openInBrowser: (ActivityRow) -> Void = { _ in }
 
     var body: some View {
-        if rows.isEmpty {
+        if rows.isEmpty, !hasAccount {
             ContentUnavailableView(StatusText.title(state), systemImage: StatusText.rowSymbol(state))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -29,11 +31,16 @@ struct SyncActivityList: View {
 
     @ViewBuilder private func section(_ section: ActivityRow.Section) -> some View {
         let own = rows.filter { $0.section == section }
-        if !own.isEmpty {
+        let saysThatNothingIsRecent = own.isEmpty && section == .recent && hasAccount
+        if !own.isEmpty || saysThatNothingIsRecent {
             Section {
                 ForEach(own) { row in
-                    ActivityRowView(row: row, isBusy: busy.contains(row.id), message: messages[row.id]) { perform($0, row) }
+                    ActivityRowView(
+                        row: row, isBusy: busy.contains(row.id), message: messages[row.id],
+                        perform: { perform($0, row) }, openInBrowser: { openInBrowser(row) }
+                    )
                 }
+                if saysThatNothingIsRecent { Text("No recent changes").foregroundStyle(.secondary) }
             } header: {
                 HStack {
                     Text(section.title)
@@ -50,6 +57,7 @@ private struct ActivityRowView: View {
     let isBusy: Bool
     let message: String?
     let perform: (ActivityAction) -> Void
+    let openInBrowser: () -> Void
 
     var body: some View {
         HStack(alignment: .top) {
@@ -65,6 +73,9 @@ private struct ActivityRowView: View {
                     if let message { line(message) }
                 }
                 .accessibilityElement(children: .combine)
+                if let fraction = row.fraction {
+                    ProgressView(value: fraction).accessibilityLabel("Progress of \(row.name)")
+                }
                 // Elsewhere they are in the context menu only, so that long lists stay quiet.
                 if row.section == .needsAttention || row.section == .onlyOnThisMac || row.buttons.map(\.action) == [.askMacOSAgain], !row.buttons.isEmpty {
                     ViewThatFits(in: .horizontal) {
@@ -95,6 +106,7 @@ private struct ActivityRowView: View {
         }
         .contextMenu {
             buttons.disabled(isBusy)
+            if row.browserFileID != nil { Button("Open in Browser", action: openInBrowser) }
             if row.section == .needsAttention { Button("Report a Problem…") { perform(.reportProblem) } }
         }
     }
@@ -150,10 +162,18 @@ struct LiveSyncActivity: View {
 
     var body: some View {
         SyncActivityList(
-            rows: activity.rows, state: model.state, busy: activity.busy, messages: activity.messages,
-            perform: perform, retry: { Task { await model.checkForChanges() } }
+            rows: activity.rows, state: model.state, hasAccount: !model.sessions.isEmpty, busy: activity.busy, messages: activity.messages,
+            perform: perform, retry: { Task { await model.checkForChanges() } }, openInBrowser: openInBrowser
         )
         .task { await activity.follow() }
+    }
+
+    private func openInBrowser(_ row: ActivityRow) {
+        guard let fileID = row.browserFileID, let session = model.sessions.first(where: { $0.id == row.account }),
+              let address = AppModel.address(ofFile: fileID, on: session.account)
+        else { return }
+        leavePanel()
+        NSWorkspace.shared.open(address)
     }
 
     private func perform(_ action: ActivityAction, on row: ActivityRow) {

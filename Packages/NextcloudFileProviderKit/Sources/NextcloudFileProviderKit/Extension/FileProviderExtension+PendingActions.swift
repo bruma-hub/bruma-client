@@ -9,7 +9,7 @@ extension FileProviderExtension {
     public func getPendingActions(completionHandler: (@Sendable (PendingActions?) -> Void)?) {
         do {
             guard let dbManager = usableDatabase else { throw NSError(.databaseUnavailable) }
-            let queue = try dbManager.queueList(running: runningOperations.all)
+            let queue = try dbManager.queueList(running: runningOperations.all, transferred: runningOperations.transferred)
             let window = questionWindow.withLock { $0 }
             let questions = try dbManager.questionList(window)
             // Unless the page was turned meanwhile.
@@ -62,7 +62,7 @@ extension FileProviderExtension {
         do {
             try dbManager.noteUnsentEdit(of: change)
             // Before the marks are read: whoever stores one later finds this call and stops it.
-            runningOperations.begin(change.operation, server: change.server)
+            runningOperations.begin(change.operation, server: change.server, progress: change.progress)
             let identifier = change.operation.item.rawValue
             // Read first, because ending a cancellation forgets them.
             let chunks = dbManager.chunkUploadIdentifiers(ofItem: identifier)

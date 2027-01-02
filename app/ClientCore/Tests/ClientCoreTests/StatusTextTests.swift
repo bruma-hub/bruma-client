@@ -198,4 +198,12 @@ struct StatusTextTests {
         #expect(StatusText.tint(.upToDate) == .green)
         #expect(StatusText.rowSymbol(.upToDate) == "checkmark.circle.fill")
     }
+
+    @Test func upToDateSaysWhenTheLastChangeWas() {
+        let now = Date(timeIntervalSinceReferenceDate: 0)
+        var context = StatusText.Context()
+        #expect(StatusText.detail(.upToDate, progress: nil, context: context, now: now) == nil)
+        context.lastChange = now.addingTimeInterval(-120)
+        #expect(StatusText.detail(.upToDate, progress: nil, context: context, now: now) == "Last change 2 minutes ago")
+    }
 }

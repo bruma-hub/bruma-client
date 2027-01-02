@@ -23,6 +23,7 @@ public enum StatusText {
         public var serverNote: String?
         /// How many kept files are still missing, and that this is being checked while there is no count.
         public var downloadsNote, checkingNote: String?
+        public var lastChange: Date?
         var isOneAccountOfSeveral = false
 
         public init() {}
@@ -162,7 +163,7 @@ public enum StatusText {
         }
     }
 
-    public static func detail(_ state: SyncState, progress: TransferProgress?, context: Context = Context()) -> String? {
+    public static func detail(_ state: SyncState, progress: TransferProgress?, context: Context = Context(), now: Date = .now) -> String? {
         var kept: String? { context.downloadsNote ?? context.checkingNote }
         // The count of kept files comes before what macOS has in flight, which can be only a part of them.
         var hidden: String? {
@@ -200,6 +201,8 @@ public enum StatusText {
                 return count == 0 ? hidden : lines("\(count) \(count == 1 ? "file" : "files") only on this Mac", kept)
             case .notSynced, .onlyOnThisMac:
                 return hidden ?? (context.isEverythingElseSynced ? "Other files are up to date" : nil)
+            case .upToDate:
+                return context.lastChange.map { "Last change \(age(of: $0, now: now))" }
             default:
                 return nil
         }

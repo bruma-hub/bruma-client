@@ -200,7 +200,7 @@ public extension Item {
             creatingNewFile: true,
             log: log,
             taskHandler: taskHandler,
-            progressHandler: { $0.copyCurrentStateToProgress(progress) }
+            progressHandler: { progress.showBytes(of: $0) }
         )
 
         guard failure == nil, let ocId, !ocId.isEmpty else {

@@ -168,6 +168,41 @@ struct AccountSessionTests {
         session.stop()
     }
 
+    private static let download = RecentTransfer(id: "a", kind: .downloaded, name: "a.txt", path: "a.txt", date: Date(timeIntervalSinceReferenceDate: 0))
+
+    @Test func theRecentListIsReadWithTheFailures() async {
+        let download = Self.download
+        world.prepareEngine = { ($0.activity, $0.recent) = (nil, [download]) }
+        await startAndSettle()
+
+        #expect(await eventually { session.recentTransfers == [download] })
+        session.stop()
+    }
+
+    @Test func anIdleEngineHasTheRecentListReadAgain() async throws {
+        await startAndSettle()
+        #expect(session.recentTransfers.isEmpty)
+        try engine.recent = [Self.download]
+
+        session.engineReported(.idle)
+
+        #expect(await eventually { session.recentTransfers == [Self.download] })
+        session.stop()
+    }
+
+    @Test func noAnswerKeepsTheFormerList() async throws {
+        let download = Self.download
+        world.prepareEngine = { $0.recent = [download] }
+        await startAndSettle()
+        #expect(await eventually { session.recentTransfers == [download] })
+        try engine.recent = nil
+
+        await session.readRecentTransfers()
+
+        #expect(session.recentTransfers == [download])
+        session.stop()
+    }
+
     @Test func connectsAndSendsTheAccount() async throws {
         await startAndSettle()
 

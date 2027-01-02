@@ -25,4 +25,19 @@ struct LeftoverLogsTests {
         #expect(left == [files[0], files[1], files[3], files[4]])
         try LeftoverLogs.delete(in: directory.appending(path: "missing"), keeping: [])
     }
+
+    @Test func theListOfARemovedAccountGoesWithItsLogs() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "LeftoverLogsTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (kept, gone) = (UUID(), UUID())
+        let files = [kept, gone].map { directory.appending(path: "\($0.uuidString)/recent.json") }
+        for url in files {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("[]".utf8).write(to: url)
+        }
+
+        try LeftoverLogs.delete(in: directory, keeping: [kept])
+
+        #expect(files.map { FileManager.default.fileExists(atPath: $0.path) } == [true, false])
+    }
 }

@@ -18,6 +18,8 @@ settings:
 packages:
   NextcloudFileProviderKit: { path: ../Packages/NextcloudFileProviderKit }
   ClientCore: { path: ClientCore }
+  # The engine's own dependency, named here only so that the app can embed its dynamic library.
+  Realm: { url: https://github.com/realm/realm-swift.git, from: "20.0.5" }
 schemes:
   App:
     build:
@@ -35,6 +37,8 @@ targets:
       - target: FileProvider
       - package: ClientCore
       - { package: NextcloudFileProviderKit, product: NextcloudFileProviderXPC }
+      # The extension loads it from the app's Frameworks folder, and Xcode does not embed it there by itself.
+      - { package: Realm, product: RealmSwift, link: false, embed: true }
     settings:
       PRODUCT_NAME: $(CLIENT_NAME)
       PRODUCT_BUNDLE_IDENTIFIER: $(CLIENT_BUNDLE_IDENTIFIER)

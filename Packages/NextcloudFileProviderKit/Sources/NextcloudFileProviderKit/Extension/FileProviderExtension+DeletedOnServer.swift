@@ -19,7 +19,7 @@ extension FileProviderExtension {
         }
         guard dbManager.transfers.beginItemModification(ocId: identifier) else { throw ErrorPolicy.error(for: .changedMeanwhile) }
         defer { dbManager.transfers.endItemModification(ocId: identifier) }
-        if let path = question.question.path, case let .failure(error) = await ncKit.uploadDestination(at: dbManager.account.davFilesUrl + "/" + path, account: dbManager.account, taskHandler: { _ in }) {
+        if let path = question.question.path, case let .failure(error) = await remote.uploadDestination(at: dbManager.account.davFilesUrl + "/" + path, account: dbManager.account, taskHandler: { _ in }) {
             throw error.errorKeepingItem ?? ErrorPolicy.error(for: .unexpectedReply)
         }
         return try dbManager.answerQuestion(ofItem: identifier, revision: revision, choice: .uploadAgain)
@@ -58,7 +58,7 @@ extension FileProviderExtension {
     /// Whether the server has a file again that macOS offered as a new one, wherever it is now.
     private func fileIsBack(_ question: PendingDecisionRecord, in dbManager: FilesDatabaseManager) async -> Bool {
         let lookup = try? await Item.lookUpOnServer(
-            .init(question.itemIdentifier), account: dbManager.account, remoteInterface: ncKit, dbManager: dbManager, progress: Progress(), log: log
+            .init(question.itemIdentifier), account: dbManager.account, remoteInterface: remote, dbManager: dbManager, progress: Progress(), log: log
         )
         guard case .found = lookup else { return false }
         return true
@@ -67,7 +67,7 @@ extension FileProviderExtension {
     /// Whether the server has a folder again where the question is about a missing one.
     private func folderIsBack(_ question: PendingDecisionRecord, in dbManager: FilesDatabaseManager) async -> Bool {
         guard question.situation == QuestionSituation.folderDeletedThere.rawValue, let path = question.path, let end = path.lastIndex(of: "/"),
-              case .success(_?) = await ncKit.uploadDestination(at: dbManager.account.davFilesUrl + "/" + path[..<end], account: dbManager.account, taskHandler: { _ in })
+              case .success(_?) = await remote.uploadDestination(at: dbManager.account.davFilesUrl + "/" + path[..<end], account: dbManager.account, taskHandler: { _ in })
         else { return false }
         return true
     }

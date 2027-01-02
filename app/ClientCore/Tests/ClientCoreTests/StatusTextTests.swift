@@ -16,6 +16,7 @@ struct StatusTextTests {
         (.notSynced(nil), "Some Items Not Synced", "exclamationmark.triangle"),
         (.offline, "Offline", "wifi.slash"),
         (.serverUnavailable, "Offline", "wifi.slash"),
+        (.serverThrottling, "Server Is Limiting Attempts", "hourglass"),
         (.connecting, "Connecting…", "arrow.triangle.2.circlepath"),
         (.syncing, "Syncing…", "arrow.triangle.2.circlepath"),
         (.onlyOnThisMac(1), "1 File Only on This Mac", "cloud"),
@@ -66,6 +67,15 @@ struct StatusTextTests {
         #expect(StatusText.detail(.offline, progress: nil) == "Changes will sync when you reconnect")
     }
 
+    @Test func aThrottlingServerIsNamedAndAsksForNoSignIn() {
+        let status = AccountStatus(isFolderEnabled: true, serverError: .throttled(retryAfter: nil), engine: .idle)
+        let state = SyncState.of(status)
+        #expect(state == .serverThrottling)
+        let context = StatusText.Context(state, accounts: [(status, "c.example.com", "Ana")])
+        #expect(StatusText.detail(state, progress: nil, context: context) == "c.example.com asks to wait. Bruma will try again.")
+        #expect(StatusText.destination(state) == .activity)
+    }
+
     @Test func otherFilesAreUpToDateOnlyIfTheyAre() {
         let problem = SyncProblem(path: "a", name: "a", reason: "", isQuota: true)
         let broken = AccountStatus(isFolderEnabled: true, engine: .idle, problems: [problem])
@@ -78,6 +88,63 @@ struct StatusTextTests {
         #expect(detail(.notSynced(1), [broken, busy]) == nil)
         #expect(detail(.notSynced(nil), []) == nil)
         #expect(detail(.storageFull, [broken]) == "1 file waiting to upload")
+    }
+
+    @Test func anItemNotSyncedDoesNotHideWhatElseGoesOn() {
+        let problem = SyncProblem(path: "a", name: "a", reason: "")
+        func detail(_ status: AccountStatus, progress: TransferProgress? = nil) -> String? {
+            let state = SyncState.of(status)
+            #expect(state == .notSynced(1))
+            return StatusText.detail(state, progress: progress, context: .init(state, accounts: [(status, "a.example.com", "Ana")]))
+        }
+        var status = AccountStatus(isFolderEnabled: true, engine: .idle, problems: [problem], kept: .missing(1240))
+        #expect(detail(status) == "1,240 files still to download")
+        let progress = TransferProgress(completedBytes: 39_000_000, totalBytes: 121_000_000, fileCount: 2)
+        #expect(detail(status, progress: progress) == "1,240 files still to download")
+        status.serverError = .unavailable
+        #expect(detail(status, progress: progress) == "a.example.com is not responding\n1,240 files still to download")
+        status.serverError = nil
+        status.kept = .complete
+        #expect(detail(status, progress: progress) == "Still syncing: 2 files, 82 MB left")
+        status.kept = .checking
+        #expect(detail(status) == "Checking downloads…")
+        status.serverError = .unavailable
+        #expect(detail(status, progress: progress) == "a.example.com is not responding")
+        status.serverError = .unreachable
+        #expect(detail(status) == "Changes will sync when you reconnect")
+    }
+
+    @Test func theCountOfKeptFilesStaysWhateverIsInFlight() {
+        let progress = TransferProgress(completedBytes: 0, totalBytes: 300_000, fileCount: 3)
+        var status = AccountStatus(isFolderEnabled: true, engine: .syncing, kept: .missing(2000))
+        func detail(_ state: SyncState) -> String? {
+            StatusText.detail(state, progress: progress, context: .init(state, accounts: [(status, "a.example.com", "Ana")]))
+        }
+        #expect(detail(.syncing) == "2,000 files still to download")
+        // The title says it.
+        #expect(detail(.downloadsLeft(2000)) == nil)
+        status.problems = [SyncProblem(path: "a", name: "a", reason: "", isQuota: true)]
+        #expect(detail(.storageFull) == "1 file waiting to upload\n2,000 files still to download")
+        status.problems = []
+        status.onlyHere = 1
+        #expect(detail(.needsAttention) == "1 file only on this Mac\n2,000 files still to download")
+        #expect(detail(.waitingForMacOS)?.hasSuffix("\n2,000 files still to download") == true)
+    }
+
+    @Test func anOfflineAccountAmongSeveralIsNamed() {
+        let problem = AccountStatus(isFolderEnabled: true, engine: .idle, problems: [SyncProblem(path: "a", name: "a", reason: "")])
+        let offline = AccountStatus(isFolderEnabled: true, serverError: .unreachable, engine: .idle)
+        let context = StatusText.Context(.notSynced(1), accounts: [(problem, "a.example.com", "Ana"), (offline, "b.example.com", "Team")])
+        #expect(StatusText.detail(.notSynced(1), progress: nil, context: context) == "Changes for b.example.com will sync when you reconnect")
+    }
+
+    @Test func transfersShowAlsoBesideWhatIsMoreUrgent() {
+        for state in [SyncState.syncing, .notSynced(1), .storageFull, .onlyOnThisMac(1), .needsAttention, .downloadsLeft(3), .checkingDownloads] {
+            #expect(StatusText.showsTransfers(state))
+        }
+        for state in [SyncState.signInRequired, .folderOff, .offline, .upToDate] {
+            #expect(!StatusText.showsTransfers(state))
+        }
     }
 
     @Test func theDatabaseProblemSaysWhichAccountItStops() {

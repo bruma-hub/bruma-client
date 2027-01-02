@@ -14,7 +14,7 @@ extension FileProviderExtension {
     func completeKeptFolders() async {
         await keptFoldersCheck.run { [self] in
             guard isActive, !blockSync, let account = ncAccount, let dbManager = usableDatabase else { return }
-            let listing = KeptFolderListing(account: account, remoteInterface: ncKit, dbManager: dbManager, domain: domain, log: log)
+            let listing = KeptFolderListing(account: account, remoteInterface: remote, dbManager: dbManager, domain: domain, log: log)
             let listed = await listing.listDueFolders { self.isActive && self.ncAccount == account }
             if listed {
                 app?.reportOpenFailuresChanged(forDomainIdentifier: domain.identifier.rawValue)

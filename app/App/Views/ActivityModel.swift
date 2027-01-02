@@ -77,12 +77,13 @@ import Observation
         messages = messages.filter { listed.contains($0.key) }
     }
 
-    func perform(_ action: ActivityAction, on row: ActivityRow) {
+    /// - Parameter leavePanel: Called before an alert or a save panel, which needs the keyboard.
+    func perform(_ action: ActivityAction, on row: ActivityRow, leavePanel: @escaping @MainActor () -> Void = {}) {
         // What was confirmed has to be what is answered.
         let asked = model.sessions.first { $0.id == row.account }?.databaseProblem
         // Here and not in the task, where a modal alert would hold up everything else on the main actor.
         if !busy.contains(row.id), let confirmation = row.buttons.first(where: { $0.action == action })?.confirmation,
-           !confirm(confirmation, button: row.buttons.first { $0.action == action }?.title ?? "") {
+           !confirm(confirmation, button: row.buttons.first { $0.action == action }?.title ?? "", leavePanel: leavePanel) {
             return
         }
         guard busy.insert(row.id).inserted else { return }
@@ -93,7 +94,7 @@ import Observation
         }
         Task {
             do {
-                let message = try await run(action, on: row, asked: asked)
+                let message = try await run(action, on: row, asked: asked, leavePanel: leavePanel)
                 messages[row.id] = message
             } catch is CancellationError {
             } catch {
@@ -105,7 +106,7 @@ import Observation
         }
     }
 
-    private func confirm(_ confirmation: ActivityButton.Confirmation, button: String) -> Bool {
+    private func confirm(_ confirmation: ActivityButton.Confirmation, button: String, leavePanel: @MainActor () -> Void) -> Bool {
         let alert = NSAlert()
         alert.messageText = confirmation.title
         alert.informativeText = confirmation.message
@@ -114,12 +115,13 @@ import Observation
         // Return must not answer a question that loses something.
         proceed.keyEquivalent = ""
         alert.addButton(withTitle: "Cancel")
+        leavePanel()
         AppPresence.live.activate()
         return alert.runModal() == .alertFirstButtonReturn
     }
 
     /// Returns what there is to say afterwards.
-    private func run(_ action: ActivityAction, on row: ActivityRow, asked: DatabaseProblem?) async throws -> String? {
+    private func run(_ action: ActivityAction, on row: ActivityRow, asked: DatabaseProblem?, leavePanel: @MainActor () -> Void) async throws -> String? {
         switch action {
             case let .dismissPreserved(id):
                 try model.dismissPreservedFiles(id)
@@ -152,7 +154,7 @@ import Observation
         guard let item = row.itemIdentifier else { return nil }
         switch action {
             case .saveACopy:
-                try await saveACopy(of: item, named: row.name, in: session)
+                try await saveACopy(of: item, named: row.name, in: session, leavePanel: leavePanel)
                 return nil
             case let .answer(choice, revision):
                 let result = try await session.pendingActions.answerQuestion(of: item, revision: revision, with: choice)
@@ -185,10 +187,11 @@ import Observation
         NSWorkspace.shared.activateFileViewerSelecting([location])
     }
 
-    private func saveACopy(of item: String, named name: String, in session: AccountSession) async throws {
+    private func saveACopy(of item: String, named name: String, in session: AccountSession, leavePanel: @MainActor () -> Void) async throws {
         let files = try await model.itemFiles(of: session)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = name
+        leavePanel()
         AppPresence.live.activate()
         guard await panel.begin() == .OK, let destination = panel.url else { return }
         try await files.copy(item, to: destination)

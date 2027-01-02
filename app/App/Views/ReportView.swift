@@ -24,11 +24,9 @@ struct ReportView: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("What happened?").accessibilityHidden(true)
-                TextEditor(text: $text)
-                    .font(.body)
+                DescriptionText(text: $text, label: "What happened?")
                     .frame(minHeight: 100)
                     .border(.separator)
-                    .accessibilityLabel("What happened?")
                 Text("What you type is included, and names in it can stay. Read the report before you share it.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -56,6 +54,55 @@ struct ReportView: View {
         }
         .padding()
         .frame(width: 460)
+    }
+}
+
+/// Not a `TextEditor`, which types Tab into the text, so that the keyboard cannot leave it.
+struct DescriptionText: NSViewRepresentable {
+    @Binding var text: String
+    let label: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        if let view = scroll.documentView as? NSTextView {
+            view.delegate = context.coordinator
+            view.isRichText = false
+            view.allowsUndo = true
+            view.font = .preferredFont(forTextStyle: .body)
+            view.setAccessibilityLabel(label)
+        }
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.text = $text
+        guard let view = scroll.documentView as? NSTextView, view.string != text else { return }
+        view.string = text
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            text.wrappedValue = view.string
+        }
+
+        // Option-Tab still types a tab.
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+                case #selector(NSResponder.insertTab(_:)): textView.window?.selectNextKeyView(textView)
+                case #selector(NSResponder.insertBacktab(_:)): textView.window?.selectPreviousKeyView(textView)
+                default: return false
+            }
+            return true
+        }
     }
 }
 

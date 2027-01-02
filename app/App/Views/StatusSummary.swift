@@ -39,7 +39,7 @@ extension StatusContent {
         }
         self.state = state
         detail = (state == .databaseProblem ? work : nil) ?? model.startupProblem ?? StatusText.detail(state, progress: model.transfers, context: context)
-        progress = state == .syncing ? model.transfers : nil
+        progress = StatusText.showsTransfers(state) ? model.transfers : nil
         canAddAccount = model.canAddAccount
         let waiting = model.sessions.filter { $0.status.isAwaitingImport && $0.databaseProblem == nil }
         awaitsImport = !waiting.isEmpty

@@ -16,7 +16,9 @@ public actor ChangeMonitor {
 
     private var signalledETag: String?
     private var isRefused = false
+    private var throttlePause: Duration?
     private var lastCheck: Task<Void, Never>?
+    private var nap: Task<Void, Never>?
 
     /// - Parameters:
     ///   - signal: Tells macOS to look for changes, and returns whether macOS accepted it.
@@ -40,11 +42,14 @@ public actor ChangeMonitor {
         while !Task.isCancelled {
             await checkInTurn(alwaysSignals: false)
             if Task.isCancelled { return }
-            await sleep(isRefused ? max(interval, Self.refusedInterval) : interval)
+            let pause = max(interval, throttlePause ?? (isRefused ? Self.refusedInterval : .zero))
+            let nap = Task { [sleep] in await sleep(pause) }
+            self.nap = nap
+            await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
         }
     }
 
-    /// Always signals, except with a refused password.
+    /// Always signals, except with a refused password or a server that limits attempts.
     public func checkNow() async {
         await checkInTurn(alwaysSignals: true)
     }
@@ -67,12 +72,16 @@ public actor ChangeMonitor {
         } catch {
             guard error != .cancelled, !Task.isCancelled else { return }
             isRefused = error == .unauthorized
-            if alwaysSignals, !isRefused, await !signal() { signalledETag = nil }
+            throttlePause = error.throttlePause
+            if alwaysSignals, !isRefused, throttlePause == nil, await !signal() { signalledETag = nil }
             await report(error)
             return
         }
         guard !Task.isCancelled else { return }
         isRefused = false
+        // The server answers again, so the wait for its limit ends early.
+        if throttlePause != nil { nap?.cancel() }
+        throttlePause = nil
         if alwaysSignals || etag != signalledETag {
             signalledETag = await signal() ? etag : nil
         }

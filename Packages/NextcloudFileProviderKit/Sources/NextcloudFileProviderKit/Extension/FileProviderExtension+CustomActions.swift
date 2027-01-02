@@ -183,7 +183,7 @@ extension FileProviderExtension: NSFileProviderCustomAction {
         progress.totalUnitCount = Int64(itemIdentifiers.count)
 
         let work = Task {
-            let localNcKit = self.ncKit
+            let localNcKit = self.remote
             let localDomain = self.domain
 
             do {
@@ -272,7 +272,7 @@ extension FileProviderExtension: NSFileProviderCustomAction {
         progress.totalUnitCount = Int64(itemIdentifiers.count)
 
         Task {
-            let localNcKit = self.ncKit
+            let localNcKit = self.remote
             let localDomain = self.domain
 
             do {

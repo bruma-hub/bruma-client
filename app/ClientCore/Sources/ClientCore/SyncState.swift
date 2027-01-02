@@ -57,7 +57,7 @@ public struct AccountStatus: Equatable, Sendable {
     /// Whether the server does not answer as it should, which is why some items wait.
     public var isWaitingForServer: Bool {
         switch serverError {
-            case .unreachable, .unavailable, .unexpectedResponse, .insecureRedirect: true
+            case .unreachable, .unavailable, .unexpectedResponse, .throttled, .insecureRedirect: true
             case nil, .cancelled, .unauthorized: false
         }
     }
@@ -101,6 +101,8 @@ public enum SyncState: Equatable, Sendable {
     /// With the number of items, if it is known. The ones with a question count too.
     case notSynced(Int?)
     case offline, serverUnavailable
+    /// The server limits attempts and is asked again later.
+    case serverThrottling
     /// macOS has not finished offering the items again. Nothing tells when it will.
     case waitingForMacOS
     case connecting, syncing
@@ -132,6 +134,7 @@ public enum SyncState: Equatable, Sendable {
         switch status.serverError {
             case .unreachable: return .offline
             case .unavailable, .unexpectedResponse, .insecureRedirect: return .serverUnavailable
+            case .throttled: return .serverThrottling
             // A cancelled check says nothing about the server.
             case nil, .cancelled, .unauthorized: break
         }
@@ -194,15 +197,16 @@ public enum SyncState: Equatable, Sendable {
             case .notSynced: 5
             case .offline: 6
             case .serverUnavailable: 7
-            case .waitingForMacOS: 8
-            case .connecting: 9
-            case .syncing: 10
-            case .needsAttention: 11
-            case .onlyOnThisMac: 12
-            case .checkingDownloads: 13
-            case .downloadsLeft: 14
-            case .upToDate: 15
-            case .noAccount: 16
+            case .serverThrottling: 8
+            case .waitingForMacOS: 9
+            case .connecting: 10
+            case .syncing: 11
+            case .needsAttention: 12
+            case .onlyOnThisMac: 13
+            case .checkingDownloads: 14
+            case .downloadsLeft: 15
+            case .upToDate: 16
+            case .noAccount: 17
         }
     }
 }

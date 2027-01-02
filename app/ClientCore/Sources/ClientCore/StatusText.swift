@@ -19,6 +19,11 @@ public enum StatusText {
         public var isEverythingElseSynced = false
         /// What is wrong with the database of the first account that has a problem with it.
         public var databaseText: String?
+        /// What the detail line of a more urgent state says about the server not answering.
+        public var serverNote: String?
+        /// How many kept files are still missing, and that this is being checked while there is no count.
+        public var downloadsNote, checkingNote: String?
+        var isOneAccountOfSeveral = false
 
         public init() {}
 
@@ -27,17 +32,39 @@ public enum StatusText {
             server = accounts.first { SyncState.of($0.status) == state }?.server
             itemsWaitingForSpace = accounts.map { $0.status.problems.count(where: \.isQuota) }.reduce(0, +)
             filesOnlyHere = accounts.map(\.status.onlyHere).reduce(0, +)
-            isEverythingElseSynced = !accounts.isEmpty && accounts.allSatisfy { account in
-                var rest = account.status
-                rest.problems = []
-                rest.unlistedProblems = 0
-                rest.askedItems = []
-                rest.waitingUploads = []
-                return switch SyncState.of(rest) {
+            let rest = accounts.map { account in
+                var status = account.status
+                status.problems = []
+                status.unlistedProblems = 0
+                status.askedItems = []
+                status.waitingUploads = []
+                return (state: SyncState.of(status), server: account.server)
+            }
+            isEverythingElseSynced = !rest.isEmpty && rest.allSatisfy { account in
+                switch account.state {
                     case .upToDate, .onlyOnThisMac: true
                     default: false
                 }
             }
+            if let silent = rest.first(where: { [.offline, .serverUnavailable, .serverThrottling].contains($0.state) }) {
+                var about = Context()
+                about.server = silent.server
+                about.isOneAccountOfSeveral = accounts.count > 1
+                serverNote = StatusText.detail(silent.state, progress: nil, context: about)
+            }
+            let kept = accounts.compactMap(\.status.kept)
+            downloadsNote = Self.note(kept)
+            checkingNote = kept.contains(.checking) ? "Checking downloads…" : nil
+        }
+
+        private static func note(_ kept: [KeptDownloads]) -> String? {
+            let files = kept.reduce(0) { sum, kept in
+                switch kept {
+                    case let .missing(count), let .unreadable(count): sum + count
+                    case .checking, .complete: sum
+                }
+            }
+            return files > 0 ? StatusText.kept(.missing(files)) : nil
         }
     }
 
@@ -76,6 +103,8 @@ public enum StatusText {
                 Look(title: "Offline", menuBarSymbol: "wifi.slash", rowSymbol: "wifi.slash", tint: .secondary)
             case .serverUnavailable:
                 Look(title: "Offline", menuBarSymbol: "wifi.slash", rowSymbol: "wifi.slash", tint: .secondary)
+            case .serverThrottling:
+                Look(title: "Server Is Limiting Attempts", menuBarSymbol: "hourglass", rowSymbol: "hourglass", tint: .secondary)
             case .waitingForMacOS:
                 Look(title: "Waiting for macOS", menuBarSymbol: arrows, rowSymbol: "hourglass", tint: .secondary)
             case .connecting:
@@ -125,10 +154,28 @@ public enum StatusText {
 
     public static func destination(_ state: SyncState) -> Destination { look(state).destination }
 
-    public static func detail(_ state: SyncState, progress: TransferProgress?, context: Context = Context()) -> String? {
+    /// Whether running transfers are shown below the row, also where a more urgent state hides that something syncs.
+    public static func showsTransfers(_ state: SyncState) -> Bool {
         switch state {
-            case .syncing:
-                return progress.map(left)
+            case .syncing, .notSynced, .storageFull, .onlyOnThisMac, .needsAttention, .checkingDownloads, .downloadsLeft: true
+            default: false
+        }
+    }
+
+    public static func detail(_ state: SyncState, progress: TransferProgress?, context: Context = Context()) -> String? {
+        var kept: String? { context.downloadsNote ?? context.checkingNote }
+        // The count of kept files comes before what macOS has in flight, which can be only a part of them.
+        var hidden: String? {
+            // Beside a server that does not answer, only the count says something.
+            if let note = context.serverNote { return lines(note, context.downloadsNote) }
+            return context.downloadsNote ?? progress.map { "Still syncing: \(left($0))" } ?? context.checkingNote
+        }
+        switch state {
+            case .syncing, .checkingDownloads:
+                return context.downloadsNote ?? progress.map(left)
+            // The title has the count.
+            case .downloadsLeft:
+                return nil
             case .signInRequired:
                 return context.server
             // The launch adds a missing folder.
@@ -137,28 +184,36 @@ public enum StatusText {
             case .databaseProblem:
                 return context.databaseText
             case .waitingForMacOS:
-                return "macOS has not read the folder again. Changes on this Mac and on the server can wait for that."
+                return lines("macOS has not read the folder again. Changes on this Mac and on the server can wait for that.", kept)
             case .serverUnavailable:
                 return context.server.map { "\($0) is not responding" }
+            case .serverThrottling:
+                return context.server.map { "\($0) asks to wait. Bruma will try again." } ?? "Bruma will try again."
             case .offline:
-                return "Changes will sync when you reconnect"
+                guard context.isOneAccountOfSeveral, let server = context.server else { return "Changes will sync when you reconnect" }
+                return "Changes for \(server) will sync when you reconnect"
             case .storageFull:
                 let count = context.itemsWaitingForSpace
-                return count == 0 ? nil : "\(count) \(count == 1 ? "file" : "files") waiting to upload"
+                return count == 0 ? hidden : lines("\(count) \(count == 1 ? "file" : "files") waiting to upload", kept)
             case .needsAttention:
                 let count = context.filesOnlyHere
-                return count == 0 ? nil : "\(count) \(count == 1 ? "file" : "files") only on this Mac"
+                return count == 0 ? hidden : lines("\(count) \(count == 1 ? "file" : "files") only on this Mac", kept)
             case .notSynced, .onlyOnThisMac:
-                return context.isEverythingElseSynced ? "Other files are up to date" : nil
+                return hidden ?? (context.isEverythingElseSynced ? "Other files are up to date" : nil)
             default:
                 return nil
         }
+    }
+
+    private static func lines(_ first: String?, _ second: String?) -> String? {
+        let said = [first, second].compactMap(\.self)
+        return said.isEmpty ? nil : said.joined(separator: "\n")
     }
 
     private static func left(_ progress: TransferProgress) -> String {
         let bytes = max(0, progress.totalBytes - progress.completedBytes)
             .formatted(.byteCount(style: .file).locale(Locale(identifier: "en_US")))
         guard let count = progress.fileCount, count > 0 else { return "\(bytes) left" }
-        return "\(count) \(count == 1 ? "file" : "files"), \(bytes) left"
+        return "\(grouped(count)) \(count == 1 ? "file" : "files"), \(bytes) left"
     }
 }

@@ -20,4 +20,5 @@ xcodebuild build -project Client.xcodeproj -scheme App -configuration "$configur
     -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath build \
     -onlyUsePackageVersionsFromResolvedFile >"$log" 2>&1 || status=$?
 grep -E 'error:|^\*\* BUILD' "$log" || true
-exit "$status"
+[ "$status" -eq 0 ] || exit "$status"
+sh scripts/check-bundle.sh build/Build/Products/"$configuration"/*.app

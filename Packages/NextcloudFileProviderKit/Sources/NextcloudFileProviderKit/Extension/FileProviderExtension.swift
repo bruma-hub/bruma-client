@@ -116,6 +116,9 @@ import OSLog
     /// NextcloudKit instance used by this file provider extension object.
     ///
     let ncKit: NextcloudKit
+    /// For every request to the server. ``ncKit`` itself only keeps the sessions.
+    var remote: RateLimitedRemote { RateLimitedRemote(ncKit, limit: rateLimit) }
+    private let rateLimit: RateLimit
     let databaseDirectory: URL?
     /// Why the database cannot be used. It is kept in memory only, because the files tell it again.
     let databaseFault = OSAllocatedUnfairLock<DatabaseFault?>(initialState: nil)
@@ -235,7 +238,8 @@ import OSLog
         nextcloudKitLogDirectory: URL? = nil,
         httpCache: URLCache? = nil,
         keychainCalls: Keychain.Calls = Keychain.Calls(),
-        itemImport: ItemImport? = nil
+        itemImport: ItemImport? = nil,
+        rateLimit: RateLimit = .shared
     ) {
         self.domain = domain
         let manager = NSFileProviderManager(for: domain)
@@ -301,6 +305,7 @@ import OSLog
 
         // Set up NextcloudKit.
         self.ncKit = ncKit
+        self.rateLimit = rateLimit
         self.databaseDirectory = databaseDirectory
         self.makeDAVValidationSession = makeDAVValidationSession
         self.clientCodeRequirement = clientCodeRequirement
@@ -437,11 +442,11 @@ import OSLog
             }
 
             do {
-                try await Item.requireRecorded(identifier, account: ncAccount, remoteInterface: ncKit, dbManager: dbManager, progress: progress, log: log)
+                try await Item.requireRecorded(identifier, account: ncAccount, remoteInterface: remote, dbManager: dbManager, progress: progress, log: log)
                 let item = try await Item.resolveStoredItem(
                     identifier: identifier,
                     account: ncAccount,
-                    remoteInterface: ncKit,
+                    remoteInterface: remote,
                     dbManager: dbManager,
                     includeDeleted: false,
                     log: log
@@ -536,11 +541,11 @@ import OSLog
         let item: Item
         do {
             // A progress of its own, because the caller's already belongs to the running fetch, which cancels this task.
-            try await Item.requireRecorded(itemIdentifier, account: ncAccount, remoteInterface: ncKit, dbManager: dbManager, progress: Progress(), log: log)
+            try await Item.requireRecorded(itemIdentifier, account: ncAccount, remoteInterface: remote, dbManager: dbManager, progress: Progress(), log: log)
             item = try await Item.resolveStoredItem(
                 identifier: itemIdentifier,
                 account: ncAccount,
-                remoteInterface: ncKit,
+                remoteInterface: remote,
                 dbManager: dbManager,
                 taskHandler: { cancellation.register(task: $0) },
                 isCancelled: { cancellation.isCancelled },
@@ -616,7 +621,7 @@ import OSLog
         createUploadJournalCleanup.createStarted()
         Task {
             defer { createUploadJournalCleanup.createFinished() }
-            let change = OfferedChange(operation: operation, baseVersion: nil, contents: url, progress: progress, server: ServerAccess(ncKit), isImported: options.contains(.mayAlreadyExist))
+            let change = OfferedChange(operation: operation, baseVersion: nil, contents: url, progress: progress, server: ServerAccess(remote), isImported: options.contains(.mayAlreadyExist))
             do {
                 _ = try await admit(change, in: dbManager)
             } catch {
@@ -749,7 +754,7 @@ import OSLog
         Task {
             let unsentEdit = offeredContents == nil ? dbManager.unsentEdit(of: identifier.rawValue) : nil
             let change = OfferedChange(
-                operation: operation, baseVersion: baseVersion.contentVersion, contents: offeredContents, progress: progress, server: ServerAccess(ncKit),
+                operation: operation, baseVersion: baseVersion.contentVersion, contents: offeredContents, progress: progress, server: ServerAccess(remote),
                 canBeMissing: !changedFields.contains(.contents) && item.contentType?.conforms(to: .directory) != true, unsentEdit: unsentEdit,
                 putsInTrash: changedFields.contains(.parentItemIdentifier) && item.parentItemIdentifier == .trashContainer && dbManager.itemMetadata(identifier)?.isTrashed != true
             )
@@ -984,7 +989,7 @@ import OSLog
         }
 
         let progress = Progress(totalUnitCount: 1)
-        let server = ServerAccess(ncKit)
+        let server = ServerAccess(remote)
         runningOperations.begin(operation, server: server)
         // macOS and the app can ask what runs as soon as there is an answer.
         let completionHandler: @Sendable ((any Error)?) -> Void = { [runningOperations] error in
@@ -1080,11 +1085,11 @@ import OSLog
             throw unavailableError
         }
 
-        let makeEnumerator: @Sendable () throws -> Enumerator = { [ncKit, domain, log] in
+        let makeEnumerator: @Sendable () throws -> Enumerator = { [remote, domain, log] in
             try Enumerator(
                 enumeratedItemIdentifier: containerItemIdentifier,
                 account: ncAccount,
-                remoteInterface: ncKit,
+                remoteInterface: remote,
                 dbManager: dbManager,
                 domain: domain,
                 log: log
@@ -1093,8 +1098,8 @@ import OSLog
         guard try Item.isUnknown(containerItemIdentifier, dbManager: dbManager) else {
             return try makeEnumerator()
         }
-        return UnrecordedItemEnumerator(storeIdentity: dbManager.storeIdentity) { [ncKit, log] in
-            try await Item.requireRecorded(containerItemIdentifier, account: ncAccount, remoteInterface: ncKit, dbManager: dbManager, progress: Progress(), log: log)
+        return UnrecordedItemEnumerator(storeIdentity: dbManager.storeIdentity) { [remote, log] in
+            try await Item.requireRecorded(containerItemIdentifier, account: ncAccount, remoteInterface: remote, dbManager: dbManager, progress: Progress(), log: log)
             return try makeEnumerator()
         }
     }
@@ -1620,11 +1625,15 @@ import OSLog
         let sessionKey = makeDAVValidationSession(ncKit, account, request.userAgent)
         defer { ncKit.removeDAVValidationSession(sessionKey) }
 
-        let authAttemptState = await ncKit.tryAuthenticationAttempt(
-            account: account,
-            sessionKey: sessionKey,
-            options: NKRequestOptions(checkInterceptor: false)
-        )
+        // During the wait of a server that limits requests, as if it could not be reached, so that the setup is tried again.
+        var authAttemptState = AuthenticationAttemptResultState.connectionError
+        if !remote.isWaiting(account) {
+            authAttemptState = await ncKit.tryAuthenticationAttempt(
+                account: account,
+                sessionKey: sessionKey,
+                options: NKRequestOptions(checkInterceptor: false)
+            )
+        }
 
         // `nil` if the setup was superseded.
         let isSetUp: Bool? = setupLock.withLock {
@@ -1751,7 +1760,7 @@ import OSLog
         // With a database already in use, as for a new password, an upload can be running.
         if dbManager == nil {
             cleanupAbandonedChunkUploads(
-                usingRemoteInterface: ncKit,
+                usingRemoteInterface: remote,
                 dbManager: database,
                 logger: logger
             )

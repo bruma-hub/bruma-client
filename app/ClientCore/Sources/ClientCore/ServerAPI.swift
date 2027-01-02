@@ -69,7 +69,7 @@ public struct ServerAPI: Sendable {
         let request = wipeRequest("success")
         let (_, response) = try await http.send(request)
         guard response.url == request.url, response.statusCode == 200 || response.statusCode == 404 else {
-            throw ServerError(status: response.statusCode)
+            throw ServerError(response: response)
         }
     }
 

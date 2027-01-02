@@ -28,9 +28,12 @@ extension AccountsContent {
     @MainActor init(_ model: AppModel, removing: UUID?, asking: UUID? = nil) {
         accounts = model.sessions.map { session in
             let state = session.state
-            let context = StatusText.Context(
+            var context = StatusText.Context(
                 state, accounts: [(session.status, session.account.serverLabel, model.listName(of: session))]
             )
+            // The row below says how the kept files stand.
+            context.downloadsNote = nil
+            context.checkingNote = nil
             return Account(
                 id: session.id, name: model.listName(of: session), server: session.account.serverLabel, state: state,
                 // The server is already named above the status.

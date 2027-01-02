@@ -15,11 +15,13 @@ import Observation
     public private(set) var phase = Phase.address
     /// Why the last attempt ended, to be shown under the address.
     public private(set) var message: String?
+    /// The server limits attempts while the sign-in is waited for, which goes on.
+    public private(set) var isThrottled = false
     public var isServerFixed: Bool { fixedServer != nil }
     public var canOpenBrowser: Bool { loginURL != nil }
 
     // The server gives up a sign-in after this long, and then answers as if it were still waiting.
-    private static let deadline = Duration.seconds(1200)
+    nonisolated static let deadline = Duration.seconds(1200)
 
     @ObservationIgnored private let flow: LoginFlow
     @ObservationIgnored private let open: (URL) -> Void
@@ -91,6 +93,7 @@ import Observation
     private func end(_ phase: Phase, message: String? = nil) {
         attempt = nil
         loginURL = nil
+        isThrottled = false
         self.phase = phase
         self.message = message
     }
@@ -107,7 +110,8 @@ import Observation
         loginURL = session.loginURL
         open(session.loginURL)
 
-        let poll = Task { [flow] in try await flow.waitForSignIn(session) }
+        let throttled: @Sendable (Bool) async -> Void = { [weak self] in await self?.setThrottled($0, in: run) }
+        let poll = Task { [flow] in try await flow.waitForSignIn(session, throttled: throttled) }
         let timer = Task { [sleep] in
             try await sleep(Self.deadline)
             poll.cancel()
@@ -116,8 +120,13 @@ import Observation
         do {
             return try await withTaskCancellationHandler { try await poll.value } onCancel: { poll.cancel() }
         } catch is CancellationError where !Task.isCancelled {
+            if isThrottled { throw ServerError.throttled(retryAfter: nil) }
             throw TimedOut()
         }
+    }
+
+    private func setThrottled(_ value: Bool, in run: Int) {
+        if run == self.run { isThrottled = value }
     }
 
     private static func text(for error: any Error) -> String {
@@ -127,6 +136,7 @@ import Observation
             case ServerError.unreachable: "The server could not be reached. Check the address and your connection."
             case ServerError.unavailable: "The server is not available right now. Try again later."
             case ServerError.unauthorized: "The server refused the sign-in. Try again."
+            case ServerError.throttled: "The server is limiting sign-in attempts. Wait a few minutes, then try again."
             case ServerError.unexpectedResponse: "This does not look like a Nextcloud server. Check the address."
             case ServerError.insecureRedirect: "The server sent the sign-in to an address that is not secure."
             default: ActionMessage.text(for: error)

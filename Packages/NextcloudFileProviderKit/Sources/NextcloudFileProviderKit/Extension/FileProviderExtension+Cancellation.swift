@@ -64,8 +64,8 @@ extension FileProviderExtension {
 
     /// The next upload begins from the start.
     func discard(_ chunkUploads: Set<String>, ofItem identifier: String, in dbManager: FilesDatabaseManager) async {
-        discardChunkUploads(forItemIdentifiers: [identifier], usingRemoteInterface: ncKit, dbManager: dbManager, logger: logger)
-        await ncKit.discardUploads(chunkUploads, of: dbManager.account)
+        discardChunkUploads(forItemIdentifiers: [identifier], usingRemoteInterface: remote, dbManager: dbManager, logger: logger)
+        await remote.discardUploads(chunkUploads, of: dbManager.account)
     }
 
     ///
@@ -200,7 +200,7 @@ extension FileProviderExtension {
         var isUnknown = false
         if deletion.mayBeDone {
             let lookup = await waited(cancelPatience) {
-                let found = try await Item.lookUpOnServer(.init(identifier), account: dbManager.account, remoteInterface: self.ncKit, dbManager: dbManager, progress: Progress(), log: self.log)
+                let found = try await Item.lookUpOnServer(.init(identifier), account: dbManager.account, remoteInterface: self.remote, dbManager: dbManager, progress: Progress(), log: self.log)
                 if case .found = found { return true }
                 return false
             }

@@ -144,6 +144,8 @@ struct LiveSyncActivity: View {
     let activity: ActivityModel
     let report: ReportModel
     let request: AddAccountRequest
+    /// Set where the list is in the status panel.
+    var leavePanel: () -> Void = {}
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -158,12 +160,12 @@ struct LiveSyncActivity: View {
         switch action {
             case .signIn:
                 request.ask(toSignIn: row.account)
-                AppPresence.live.show { openWindow(id: "add-account") }
+                AppPresence.live.show(leaving: leavePanel) { openWindow(id: "add-account") }
             case .reportProblem:
                 report.ask(about: row)
-                AppPresence.live.show { openWindow(id: "report") }
+                AppPresence.live.show(leaving: leavePanel) { openWindow(id: "report") }
             default:
-                activity.perform(action, on: row)
+                activity.perform(action, on: row, leavePanel: { leavePanel() })
         }
     }
 }

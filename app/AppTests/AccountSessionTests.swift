@@ -297,7 +297,7 @@ struct AccountSessionTests {
         session.stop()
     }
 
-    @Test(arguments: [ServerError.unexpectedResponse(429), .unexpectedResponse(200), .unreachable, .unavailable, .cancelled])
+    @Test(arguments: [ServerError.throttled(retryAfter: nil), .unexpectedResponse(200), .unreachable, .unavailable, .cancelled])
     func rejectedCredentialsAloneDoNotRequireSigningIn(answer: ServerError) async throws {
         world.prepareEngine = { $0.setup = .answer(.invalidCredentials) }
         world.servers.state.withLock { $0.failure = answer }
@@ -308,6 +308,20 @@ struct AccountSessionTests {
         try engine.setup = .answer(nil)
         await world.clock.pass()
         #expect(session.isConnected)
+        session.stop()
+    }
+
+    @Test func aThrottlingServerIsAskedLaterAndNothingAsksToSignInAgain() async throws {
+        world.prepareEngine = { $0.setup = .answer(.connection) }
+        world.servers.state.withLock { $0.failure = .throttled(retryAfter: .seconds(600)) }
+        await startAndSettle()
+        await world.checkClock.settle()
+        await world.clock.pass()
+
+        #expect(SyncState.of(session.status) == .serverThrottling)
+        #expect(!session.isSignInRequired)
+        #expect(world.clock.pauses.last == .seconds(600))
+        #expect(world.checkClock.pauses.last == .seconds(600))
         session.stop()
     }
 

@@ -48,12 +48,18 @@ struct UnknownItemFixture {
     let server: DAVServerMock
     let manager: FilesDatabaseManager
     let provider: FileProviderExtension
+    /// By which the extension waits for a server that limits requests.
+    let clock: TestClock
     let edit = Data("local edit".utf8)
 
     init(offersTrash: Bool = false, locks: Bool = false, chunkSize: Int? = nil) {
         server = DAVServerMock(features: .init(trash: offersTrash, locks: locks, chunkSize: chunkSize))
         manager = DatabaseTestSuites.makeManager(account: server.account)
-        provider = FileProviderExtension(domain: .init(identifier: .init(UUID().uuidString), displayName: "Test"), ncKit: server.kit)
+        let clock = TestClock()
+        self.clock = clock
+        provider = FileProviderExtension(
+            domain: .init(identifier: .init(UUID().uuidString), displayName: "Test"), ncKit: server.kit, rateLimit: RateLimit(now: { clock.now })
+        )
         provider.ncAccount = server.account
         provider.dbManager = manager
         provider.ignoredFiles = IgnoredFilesMatcher(ignoreList: [], log: FileProviderLogMock())
@@ -74,7 +80,11 @@ struct UnknownItemFixture {
             defaults: DatabaseTestSuites.defaults,
             notificationCenter: NotificationCenter()
         )
-        provider = FileProviderExtension(domain: .init(identifier: .init(UUID().uuidString), displayName: "Test"), ncKit: server.kit)
+        let clock = previous.clock
+        self.clock = clock
+        provider = FileProviderExtension(
+            domain: .init(identifier: .init(UUID().uuidString), displayName: "Test"), ncKit: server.kit, rateLimit: RateLimit(now: { clock.now })
+        )
         provider.ncAccount = server.account
         provider.dbManager = manager
         provider.ignoredFiles = previous.provider.ignoredFiles

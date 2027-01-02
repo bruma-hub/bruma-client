@@ -91,11 +91,11 @@ extension FileProviderExtension {
     /// macOS does not tell when such an item is gone. It finds the item by its temporary identifier also after it was renamed, moved or put in the Trash, so only its own answer that there is no such item counts.
     ///
     func forgetItemsDeletedHere() async {
-        await deletedItemsCheck.run { [failureLog, locateItem, requestContents, itemsLookedUp, runningOperations, dbManager, ncKit, logger] in
+        await deletedItemsCheck.run { [failureLog, locateItem, requestContents, itemsLookedUp, runningOperations, dbManager, remote, logger] in
             await Self.forgetItemsDeletedHere(in: failureLog, dbManager: dbManager, locateItem: locateItem) { edit in runningOperations.isRunning(offer: edit.offer) }
             await self.askForEditsOfRestoredFolders()
             if let dbManager {
-                await Self.forgetItemsWithoutFolder(in: dbManager, remoteInterface: ncKit, logger: logger, requestContents: requestContents) { identifier in
+                await Self.forgetItemsWithoutFolder(in: dbManager, remoteInterface: remote, logger: logger, requestContents: requestContents) { identifier in
                     itemsLookedUp.withLock { $0[identifier] = false }
                     do {
                         _ = try await locateItem(identifier)

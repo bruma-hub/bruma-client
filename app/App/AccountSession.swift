@@ -346,6 +346,7 @@ struct AccountServices {
     private func keepConnected() async {
         var failures = 0
         var mustAskServer = false
+        var throttlePause: Duration?
         while !Task.isCancelled {
             await refreshFolder()
             isWoken = false
@@ -365,19 +366,25 @@ struct AccountServices {
             } catch {
                 if Task.isCancelled { return }
                 failures += 1
+                // The check for changes may not have heard it yet.
+                throttlePause = (error as? ServerError)?.throttlePause
                 logger.error("Not connected: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
                 if let error = error as? AccountSetupError {
                     // The engine can answer for the server before it gets to its database.
                     await readDatabaseProblem(engine)
                     mustAskServer = [.connection, .invalidCredentials].contains(error.code)
                     // The server itself decides whether the password is refused.
-                    if error.code == .invalidCredentials { try? await askServer() }
+                    if error.code == .invalidCredentials {
+                        do { try await askServer() } catch { throttlePause = (error as? ServerError)?.throttlePause }
+                    }
                 }
                 // Repeating a refused password makes the server slow down every client on this network.
                 if isSignInRequired { return }
             }
             if failures > 0 {
-                await pause(for: failures < Self.failuresBeforeSlowing ? Self.checkInterval : Self.slowInterval)
+                let usual = failures < Self.failuresBeforeSlowing ? Self.checkInterval : Self.slowInterval
+                await pause(for: max(usual, serverError?.throttlePause ?? .zero, throttlePause ?? .zero))
+                throttlePause = nil
             }
         }
     }

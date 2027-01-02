@@ -24,10 +24,15 @@ public struct LoginResult: Sendable, Equatable {
 public struct LoginFlow: Sendable {
     private let http: any HTTPClient
     private let pollInterval: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
 
-    public init(http: any HTTPClient, pollInterval: Duration = .seconds(2)) {
+    public init(
+        http: any HTTPClient, pollInterval: Duration = .seconds(2),
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.http = http
         self.pollInterval = pollInterval
+        self.sleep = sleep
     }
 
     public func start(server: URL) async throws(ServerError) -> LoginSession {
@@ -44,7 +49,10 @@ public struct LoginFlow: Sendable {
             token: started.poll.token, pollEndpoint: started.poll.endpoint)
     }
 
-    public func waitForSignIn(_ session: LoginSession) async throws -> LoginResult {
+    /// - Parameter throttled: Told after each answer whether the server limits attempts.
+    public func waitForSignIn(
+        _ session: LoginSession, throttled: @Sendable (Bool) async -> Void = { _ in }
+    ) async throws -> LoginResult {
         var request = URLRequest(url: session.pollEndpoint)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -52,8 +60,10 @@ public struct LoginFlow: Sendable {
 
         while true {
             try Task.checkCancellation()
+            var pause = pollInterval
             do {
                 let (body, response) = try await http.send(request)
+                if response.statusCode != 429 { await throttled(false) }
                 switch response.statusCode {
                 case 200:
                     guard let signedIn = try? JSONDecoder().decode(SignedIn.self, from: body) else {
@@ -66,6 +76,8 @@ public struct LoginFlow: Sendable {
                     return LoginResult(server: server, loginName: signedIn.loginName, appPassword: signedIn.appPassword)
                 case 404:
                     break
+                case 429:
+                    throw ServerError(response: response)
                 case let status:
                     throw ServerError(status: status)
                 }
@@ -73,9 +85,13 @@ public struct LoginFlow: Sendable {
                 throw CancellationError()
             } catch ServerError.unreachable, ServerError.unavailable {
                 // Transient: the user may still be signing in.
-            } catch let ServerError.unexpectedResponse(status) where status == 429 || status >= 500 {
+            } catch let ServerError.unexpectedResponse(status) where status >= 500 {
+            } catch let ServerError.throttled(retryAfter) {
+                await throttled(true)
+                // Shorter than after other requests, because the user waits in front of the window.
+                pause = max(pollInterval, min(retryAfter ?? .seconds(30), .seconds(3600)))
             }
-            try await Task.sleep(for: pollInterval)
+            try await sleep(pause)
         }
     }
 

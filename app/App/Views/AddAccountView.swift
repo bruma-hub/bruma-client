@@ -23,6 +23,7 @@ struct AddAccountView: View {
     var message: String?
     var isServerFixed = false
     var canOpenBrowser = true
+    var isThrottled = false
     /// Nil where the question is not asked.
     var opensAtLogin: Binding<Bool>?
     var canOpenAtLogin = true
@@ -63,6 +64,10 @@ struct AddAccountView: View {
         HStack {
             ProgressView().controlSize(.small).accessibilityHidden(true)
             Text("Finish signing in in your browser.")
+        }
+        if isThrottled {
+            Text("The server is limiting attempts. Bruma will try again.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         HStack {
             Spacer()
@@ -134,7 +139,7 @@ struct AddAccountWindow: View {
         @Bindable var flow = flow
         AddAccountView(
             step: step, address: $flow.address, message: flow.message, isServerFixed: flow.isServerFixed,
-            canOpenBrowser: flow.canOpenBrowser, opensAtLogin: asksAboutLogin ? $opensAtLogin : nil,
+            canOpenBrowser: flow.canOpenBrowser, isThrottled: flow.isThrottled, opensAtLogin: asksAboutLogin ? $opensAtLogin : nil,
             canOpenAtLogin: Self.canOpenAtLogin, actions: AddAccountActions(
                 submit: { flow.submit() }, openBrowserAgain: { flow.openBrowserAgain() },
                 openFinder: { showInFinder() },

@@ -133,6 +133,7 @@ struct ServerAPITests {
         (504, .unavailable),
         (404, .unexpectedResponse(404)),
         (500, .unexpectedResponse(500)),
+        (429, .throttled(retryAfter: nil)),
     ])
     func mapsFailureStatuses(status: Int, error: ServerError) async {
         let api = api(StubHTTPClient([.status(status)]))
@@ -140,6 +141,24 @@ struct ServerAPITests {
         await #expect(throws: error) { try await api.currentUser() }
         await #expect(throws: error) { try await api.rootETag(userID: "ana") }
         await #expect(throws: error) { try await api.revokePassword() }
+    }
+
+    static let throttled: [([String: String], Duration?, Duration)] = [
+        (["Retry-After": "120"], .seconds(120), .seconds(120)),
+        (["Retry-After": "1"], .seconds(1), .seconds(30)),
+        (["Retry-After": "86400"], .seconds(86400), .seconds(3600)),
+        ([:], nil, .seconds(300)),
+    ]
+
+    @Test(arguments: throttled)
+    func waitsAsLongAsAThrottlingServerAsks(headers: [String: String], asked: Duration?, pause: Duration) throws {
+        let url = try #require(URL(string: "https://cloud.example.com"))
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: headers))
+
+        let error = ServerError(response: response)
+
+        #expect(error == .throttled(retryAfter: asked))
+        #expect(error.throttlePause == pause)
     }
 
     @Test(arguments: [

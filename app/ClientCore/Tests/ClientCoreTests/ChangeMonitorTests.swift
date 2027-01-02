@@ -87,6 +87,37 @@ struct ChangeMonitorTests {
         #expect(world.signals == 1)
     }
 
+    @Test func aThrottlingServerIsLeftAloneForAsLongAsItAsks() async {
+        world.answer(.failure(.throttled(retryAfter: .seconds(600))))
+        await world.run([{ [world] in world.answer(.success("a")) }])
+        #expect(world.state.withLock { $0.pauses } == [.seconds(600), .seconds(30)])
+    }
+
+    @Test func aSuccessfulCheckEndsTheWaitForAThrottlingServer() async {
+        world.answer(.failure(.throttled(retryAfter: .seconds(3600))))
+        let waits = Mutex<[Duration]>([])
+        let monitor = world.monitor { duration in
+            waits.withLock { $0.append(duration) }
+            try? await Task.sleep(for: duration)
+        }
+        let runner = Task { await monitor.run() }
+        while waits.withLock({ $0.isEmpty }) { await Task.yield() }
+
+        world.answer(.success("a"))
+        await monitor.checkNow()
+        while waits.withLock({ $0.count < 2 }) { await Task.yield() }
+        runner.cancel()
+        await runner.value
+
+        #expect(waits.withLock { $0 } == [.seconds(3600), .seconds(30)])
+    }
+
+    @Test func checkingNowSignalsNothingToAThrottlingServer() async {
+        world.answer(.failure(.throttled(retryAfter: nil)))
+        await world.monitor().checkNow()
+        #expect(world.signals == 0)
+    }
+
     @Test func aChangeDuringAnOutageIsSignalledOnceTheServerAnswers() async {
         await world.run([
             { [world] in world.answer(.failure(.unavailable)) }, { [world] in world.answer(.success("b")) },

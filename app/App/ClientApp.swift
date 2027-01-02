@@ -124,11 +124,21 @@ private struct LiveStatusPanel: View {
     let selection: SettingsSelection
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @State private var panel: NSWindow?
 
     var body: some View {
         StatusPanel(content: StatusContent(model, work: activity.databaseProgress), actions: actions) {
-            LiveSyncActivity(model: model, activity: activity, report: report, request: request)
+            LiveSyncActivity(model: model, activity: activity, report: report, request: request, leavePanel: { leavePanel() })
         }
+        .background(WindowReader(window: $panel))
+    }
+
+    private func leavePanel() {
+        panel?.orderOut(nil)
+    }
+
+    private func show(_ open: () -> Void) {
+        AppPresence.live.show(leaving: { leavePanel() }, open)
     }
 
     private var actions: PanelActions {
@@ -151,20 +161,21 @@ private struct LiveStatusPanel: View {
                 }
             },
             openSyncStatus: {
-                AppPresence.live.show { openWindow(id: "sync-status") }
+                show { openWindow(id: "sync-status") }
             },
             openSettings: { account in
                 if let account {
                     selection.account = account
                     selection.pane = .accounts
                 }
-                AppPresence.live.show { openSettings() }
+                show { openSettings() }
             },
             reportProblem: {
                 report.ask(about: nil)
-                AppPresence.live.show { openWindow(id: "report") }
+                show { openWindow(id: "report") }
             },
             about: {
+                leavePanel()
                 AppPresence.live.activate()
                 NSApplication.shared.orderFrontStandardAboutPanel()
             },
@@ -176,7 +187,7 @@ private struct LiveStatusPanel: View {
 
     private func open(signingIn account: UUID?) {
         request.ask(toSignIn: account)
-        AppPresence.live.show { openWindow(id: "add-account") }
+        show { openWindow(id: "add-account") }
     }
 }
 

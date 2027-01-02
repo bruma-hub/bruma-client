@@ -291,7 +291,8 @@ extension NextcloudKit: RemoteInterface {
             let error = chunkWriteFailure(thrown, freeBytes: freeBytes)
             if error == .errorChunkCreateFolder,
                let condition = uploadOptions.customHeader?["If"],
-               !Task.isCancelled
+               !Task.isCancelled,
+               !RateLimit.shared.isWaiting(for: account.serverUrl)
             {
                 // A failed precondition of the destination can surface as another error during staging.
                 let probe = await readFileOrFolderAsync(
@@ -493,6 +494,9 @@ extension NextcloudKit: RemoteInterface {
         )
 
         guard error == .success else {
+            if error.errorCode == 429 {
+                RateLimit.shared.note(account.serverUrl, retryAfter: response?.response?.value(forHTTPHeaderField: "Retry-After"))
+            }
             nkLog(error: "Error in auth check: \(error.errorDescription)")
             return error.isRefusedLogin ? .authenticationError : .connectionError
         }

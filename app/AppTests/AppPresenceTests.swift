@@ -24,6 +24,12 @@ import Testing
         #expect(events.all == ["dock", "open", "keyboard"])
     }
 
+    @Test func thePanelIsLeftBeforeTheWindowOpens() {
+        presence.show(leaving: { events.all.append("leave panel") }) { events.all.append("open") }
+
+        #expect(events.all == ["leave panel", "dock", "open", "keyboard"])
+    }
+
     @Test func aWindowWhichAppearsByItselfDoesNotTakeTheKeyboard() {
         presence.windowAppeared()
 

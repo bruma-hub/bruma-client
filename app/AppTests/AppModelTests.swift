@@ -440,7 +440,7 @@ struct AppModelTests {
         #expect(world.journal.entries == ["delete engine password", "remove folder", "delete support files", "revoke password"])
     }
 
-    @Test(arguments: [ServerError.unreachable, .unavailable, .unexpectedResponse(429)])
+    @Test(arguments: [ServerError.unreachable, .unavailable, .unexpectedResponse(429), .throttled(retryAfter: nil)])
     func aPasswordThatCouldNotBeRevokedIsRevokedLater(failure: ServerError) async throws {
         let session = try await startWithAccount()
         world.servers.state.withLock { $0.revocationFailure = failure }
@@ -473,7 +473,7 @@ struct AppModelTests {
     @Test(arguments: [false, true])
     func aPasswordIsRevokedAfterARestart(isRemovalSaved: Bool) async throws {
         let session = try await startWithAccount()
-        world.servers.state.withLock { $0.revocationFailure = .unexpectedResponse(429) }
+        world.servers.state.withLock { $0.revocationFailure = .throttled(retryAfter: nil) }
         _ = try await model.removeAccount(session)
         if !isRemovalSaved { try world.store.save([session.account]) }
         let list = try String(contentsOf: world.directory.appending(path: "AccountsToRevoke.json"), encoding: .utf8)

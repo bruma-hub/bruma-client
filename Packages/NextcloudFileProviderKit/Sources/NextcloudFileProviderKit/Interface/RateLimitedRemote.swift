@@ -1,0 +1,223 @@
+//  SPDX-FileCopyrightText: 2026 Bruma project
+//  SPDX-License-Identifier: GPL-2.0-or-later
+
+import Alamofire
+import Foundation
+import NextcloudCapabilitiesKit
+import NextcloudKit
+import os
+
+///
+/// The server as the extension uses it: after a status 429 nothing is sent to it until its wait is over.
+///
+/// A request in that time fails like the one the server refused, so that what it was for is tried again later.
+///
+struct RateLimitedRemote: RemoteInterface {
+    private let server: any RemoteInterface
+    private let limit: RateLimit
+
+    init(_ server: any RemoteInterface, limit: RateLimit = .shared) {
+        self.server = server
+        self.limit = limit
+    }
+
+    func isWaiting(_ account: Account) -> Bool { limit.isWaiting(for: account.serverUrl) }
+
+    /// NextcloudKit names an account by the user name and the server, with a space between them.
+    private func serverUrl(of account: String) -> String { account.components(separatedBy: " ").last ?? account }
+
+    private func isWaiting(_ account: String) -> Bool { limit.isWaiting(for: serverUrl(of: account)) }
+
+    // NextcloudKit returns headers for few requests; the task has them, except for the assembly of chunks, which gets the default wait.
+    private final class Answer: Sendable {
+        private let task = OSAllocatedUnfairLock<URLSessionTask?>(initialState: nil)
+
+        var response: HTTPURLResponse? { task.withLock { $0?.response as? HTTPURLResponse } }
+
+        func following(_ taskHandler: @Sendable @escaping (URLSessionTask) -> Void) -> @Sendable (URLSessionTask) -> Void {
+            { [self] next in
+                task.withLock { $0 = next }
+                taskHandler(next)
+            }
+        }
+    }
+
+    private func note(_ error: NKError, _ serverUrl: String, _ response: HTTPURLResponse? = nil) {
+        guard error.errorCode == 429 || response?.statusCode == 429 else { return }
+        limit.note(serverUrl, retryAfter: response?.value(forHTTPHeaderField: "Retry-After"))
+    }
+
+    func setDelegate(_ delegate: NextcloudKitDelegate) { server.setDelegate(delegate) }
+
+    func createFolder(
+        remotePath: String, account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, ocId: String?, date: NSDate?, error: NKError) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, nil, nil, .rateLimited) }
+        let answer = Answer()
+        let result = await server.createFolder(remotePath: remotePath, account: account, options: options, taskHandler: answer.following(taskHandler))
+        note(result.error, account.serverUrl, answer.response)
+        return result
+    }
+
+    func upload(
+        remotePath: String, localPath: String, creationDate: Date?, modificationDate: Date?, account: Account, options: NKRequestOptions,
+        requestHandler: @escaping (UploadRequest) -> Void, taskHandler: @Sendable @escaping (URLSessionTask) -> Void, progressHandler: @escaping (Progress) -> Void
+    ) async -> (account: String, ocId: String?, etag: String?, date: NSDate?, size: Int64, response: HTTPURLResponse?, remoteError: NKError) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, nil, nil, nil, 0, nil, .rateLimited) }
+        let result = await server.upload(
+            remotePath: remotePath, localPath: localPath, creationDate: creationDate, modificationDate: modificationDate, account: account, options: options,
+            requestHandler: requestHandler, taskHandler: taskHandler, progressHandler: progressHandler
+        )
+        note(result.remoteError, account.serverUrl, result.response)
+        return result
+    }
+
+    func chunkedUpload(
+        localPath: String, remotePath: String, remoteChunkStoreFolderName: String, chunkSize: Int, remainingChunks: [RemoteFileChunk], creationDate: Date?, modificationDate: Date?,
+        overwrite: Bool, destinationEtag: String?, account: Account, options: NKRequestOptions, currentNumChunksUpdateHandler: @escaping (Int) -> Void, chunkCounter: @escaping (Int) -> Void,
+        log: any FileProviderLogging, chunkUploadStartHandler: @escaping ([RemoteFileChunk]) -> Void, requestHandler: @escaping (UploadRequest) -> Void,
+        taskHandler: @Sendable @escaping (URLSessionTask) -> Void, progressHandler: @escaping (Progress) -> Void, assemblyChecksum: @escaping () throws -> String?,
+        chunkUploadCompleteHandler: @escaping (RemoteFileChunk) -> Void
+    ) async -> (account: String, file: NKFile?, chunksDirectory: URL?, failure: UploadFailure?) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, nil, nil, .other(.rateLimited)) }
+        let answer = Answer()
+        let result = await server.chunkedUpload(
+            localPath: localPath, remotePath: remotePath, remoteChunkStoreFolderName: remoteChunkStoreFolderName, chunkSize: chunkSize, remainingChunks: remainingChunks,
+            creationDate: creationDate, modificationDate: modificationDate, overwrite: overwrite, destinationEtag: destinationEtag, account: account, options: options,
+            currentNumChunksUpdateHandler: currentNumChunksUpdateHandler, chunkCounter: chunkCounter, log: log, chunkUploadStartHandler: chunkUploadStartHandler,
+            requestHandler: requestHandler, taskHandler: answer.following(taskHandler), progressHandler: progressHandler, assemblyChecksum: assemblyChecksum,
+            chunkUploadCompleteHandler: chunkUploadCompleteHandler
+        )
+        if let error = result.failure?.underlyingError { note(error, account.serverUrl, answer.response) }
+        return result
+    }
+
+    func removeLocalChunks(remoteChunkStoreFolderName: String) throws {
+        try server.removeLocalChunks(remoteChunkStoreFolderName: remoteChunkStoreFolderName)
+    }
+
+    func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {
+        server.removeLocalChunk(remoteChunkStoreFolderName: remoteChunkStoreFolderName, fileName: fileName)
+    }
+
+    func move(
+        remotePathSource: String, remotePathDestination: String, overwrite: Bool, account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, data: Data?, error: NKError) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, nil, .rateLimited) }
+        let answer = Answer()
+        let result = await server.move(remotePathSource: remotePathSource, remotePathDestination: remotePathDestination, overwrite: overwrite, account: account, options: options, taskHandler: answer.following(taskHandler))
+        note(result.error, account.serverUrl, answer.response)
+        return result
+    }
+
+    func downloadAsync(
+        serverUrlFileName: Any, fileNameLocalPath: String, account: String, options: NKRequestOptions, requestHandler: @escaping (DownloadRequest) -> Void,
+        taskHandler: @Sendable @escaping (URLSessionTask) -> Void, progressHandler: @escaping (Progress) -> Void
+    ) async -> (account: String, response: AFDownloadResponse<URL?>?, nkError: NKError) {
+        guard !isWaiting(account) else { return (account, nil, .rateLimited) }
+        let result = await server.downloadAsync(
+            serverUrlFileName: serverUrlFileName, fileNameLocalPath: fileNameLocalPath, account: account, options: options, requestHandler: requestHandler, taskHandler: taskHandler, progressHandler: progressHandler
+        )
+        note(result.nkError, serverUrl(of: account), result.response?.response)
+        return result
+    }
+
+    func enumerate(
+        remotePath: String, depth: EnumerateDepth, showHiddenFiles: Bool, includeHiddenFiles: [String], requestBody: Data?, account: Account, options: NKRequestOptions,
+        taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, files: [NKFile], data: AFDataResponse<Data>?, error: NKError) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, [], nil, .rateLimited) }
+        let result = await server.enumerate(
+            remotePath: remotePath, depth: depth, showHiddenFiles: showHiddenFiles, includeHiddenFiles: includeHiddenFiles, requestBody: requestBody, account: account, options: options, taskHandler: taskHandler
+        )
+        note(result.error, account.serverUrl, result.data?.response)
+        return result
+    }
+
+    func getFileFromFileIdAsync(
+        fileId: String?, link: String?, account: String, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, file: NKFile?, responseData: AFDataResponse<Data>?, error: NKError) {
+        guard !isWaiting(account) else { return (account, nil, nil, .rateLimited) }
+        let result = await server.getFileFromFileIdAsync(fileId: fileId, link: link, account: account, options: options, taskHandler: taskHandler)
+        note(result.error, serverUrl(of: account), result.responseData?.response)
+        return result
+    }
+
+    func delete(
+        remotePath: String, account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, response: HTTPURLResponse?, error: NKError) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, nil, .rateLimited) }
+        let result = await server.delete(remotePath: remotePath, account: account, options: options, taskHandler: taskHandler)
+        note(result.error, account.serverUrl, result.response)
+        return result
+    }
+
+    func lockUnlockFile(
+        serverUrlFileName: String, type: NKLockType?, shouldLock: Bool, account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async throws -> NKLock? {
+        guard !isWaiting(account) else { throw NKError.rateLimited }
+        let answer = Answer()
+        do {
+            return try await server.lockUnlockFile(serverUrlFileName: serverUrlFileName, type: type, shouldLock: shouldLock, account: account, options: options, taskHandler: answer.following(taskHandler))
+        } catch let error as NKError {
+            note(error, account.serverUrl, answer.response)
+            throw error
+        }
+    }
+
+    func listingTrashAsync(
+        filename: String?, showHiddenFiles: Bool, account: String, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, items: [NKTrash]?, responseData: AFDataResponse<Data>?, error: NKError) {
+        guard !isWaiting(account) else { return (account, nil, nil, .rateLimited) }
+        let result = await server.listingTrashAsync(filename: filename, showHiddenFiles: showHiddenFiles, account: account, options: options, taskHandler: taskHandler)
+        note(result.error, serverUrl(of: account), result.responseData?.response)
+        return result
+    }
+
+    func restoreFromTrash(
+        filename: String, account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, data: Data?, error: NKError) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, nil, .rateLimited) }
+        let answer = Answer()
+        let result = await server.restoreFromTrash(filename: filename, account: account, options: options, taskHandler: answer.following(taskHandler))
+        note(result.error, account.serverUrl, answer.response)
+        return result
+    }
+
+    func downloadThumbnail(
+        url: URL, account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, data: Data?, error: NKError) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, nil, .rateLimited) }
+        let answer = Answer()
+        let result = await server.downloadThumbnail(url: url, account: account, options: options, taskHandler: answer.following(taskHandler))
+        note(result.error, account.serverUrl, answer.response)
+        return result
+    }
+
+    func fetchCapabilities(
+        account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, capabilities: Capabilities?, data: Data?, error: NKError) {
+        guard !isWaiting(account) else { return (account.ncKitAccount, nil, nil, .rateLimited) }
+        let answer = Answer()
+        let result = await server.fetchCapabilities(account: account, options: options, taskHandler: answer.following(taskHandler))
+        note(result.error, account.serverUrl, answer.response)
+        return result
+    }
+
+    func getUserProfileAsync(
+        account: String, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> (account: String, userProfile: NKUserProfile?, responseData: AFDataResponse<Data>?, error: NKError) {
+        guard !isWaiting(account) else { return (account, nil, nil, .rateLimited) }
+        let result = await server.getUserProfileAsync(account: account, options: options, taskHandler: taskHandler)
+        note(result.error, serverUrl(of: account), result.responseData?.response)
+        return result
+    }
+
+    func tryAuthenticationAttempt(
+        account: Account, options: NKRequestOptions, taskHandler: @Sendable @escaping (URLSessionTask) -> Void
+    ) async -> AuthenticationAttemptResultState {
+        // Not a refused password, so the setup of the account is tried again.
+        guard !isWaiting(account) else { return .connectionError }
+        return await server.tryAuthenticationAttempt(account: account, options: options, taskHandler: taskHandler)
+    }
+}

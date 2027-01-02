@@ -107,7 +107,7 @@ class FPUIExtensionServiceSource: NSObject, NSFileProviderServiceSource, NSXPCLi
             return false
         }
 
-        let (_, capabilities, _, error) = await fpExtension.ncKit.fetchCapabilities(account: account)
+        let (_, capabilities, _, error) = await fpExtension.remote.fetchCapabilities(account: account, options: .init(), taskHandler: { _ in })
         guard error == .success else {
             logger.error("Could not determine whether unified sharing is supported.", [.item: identifier, .error: error])
             return false

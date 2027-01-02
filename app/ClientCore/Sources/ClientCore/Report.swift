@@ -260,6 +260,7 @@ public struct Report: Equatable, Identifiable, Sendable {
                 case let .notSynced(items): items.map { "not synced, \($0) \($0 == 1 ? "item" : "items")" } ?? "not synced"
                 case .offline: "offline"
                 case .serverUnavailable: "server unavailable"
+                case .serverThrottling: "server limiting attempts"
                 case .waitingForMacOS: "waiting for macOS"
                 case .connecting: "connecting"
                 case .syncing: "syncing"

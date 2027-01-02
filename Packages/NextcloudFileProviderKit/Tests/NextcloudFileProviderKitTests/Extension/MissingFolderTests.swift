@@ -200,6 +200,8 @@ extension BlockSyncTests {
         #expect(try fixture.failures()[oldID] == nil)
 
         fixture.server.answer(with: nil)
+        // After a 429 the extension asks again only once its wait is over.
+        fixture.clock.advance(RateLimit.defaultWait)
         #expect(try await fixture.read(reading).contains(reportID))
         #expect(try fixture.failures()[oldID] == .folderMissing)
     }
@@ -209,10 +211,31 @@ extension BlockSyncTests {
         let fixture = try await UnknownItemFixture.withVisitedFolder()
         defer { fixture.finish() }
         try fixture.recordFile(51, below: "Gone")
+        // No wait here, which would also keep back the question about the top-level folder and so hide a verdict.
+        fixture.clock.passOnEveryLook(RateLimit.longestWait)
         fixture.server.answer { $0.path.hasSuffix("/Gone") ? .init(status: 429) : nil }
 
         await #expect(throws: (any Error).self) { try await fixture.read(.items) }
         #expect(try fixture.failures().isEmpty)
+    }
+
+    /// Two calls of macOS through the extension: the second one does not reach the server.
+    @Test func theExtensionDoesNotAskAgainDuringTheWait() async throws {
+        let fixture = try await UnknownItemFixture.withVisitedFolder()
+        defer { fixture.finish() }
+        try fixture.recordFile(51, below: "Gone")
+        fixture.server.answer { $0.method == "PROPFIND" ? .init(status: 429, headers: ["Retry-After": "120"]) : nil }
+        await #expect(throws: (any Error).self) { try await fixture.read(.items) }
+        fixture.server.forgetRequests()
+
+        do {
+            _ = try await fixture.read(.items)
+            Issue.record("The changes were read during the wait.")
+        } catch {
+            #expect((error as? NSFileProviderError)?.code != .notAuthenticated)
+        }
+
+        #expect(fixture.server.requests.isEmpty)
     }
 
     /// As a broken external storage.

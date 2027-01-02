@@ -171,6 +171,8 @@ enum WipeAnswer { case ordered, notOrdered, silent }
     /// An unread list is never replaced.
     @ObservationIgnored private var hasReadAccountsToRevoke = false
     @ObservationIgnored private var revocations: Task<Void, Never>?
+    /// The wait a server asked for while it refused to revoke a password.
+    @ObservationIgnored private var revocationThrottle = Duration.zero
     @ObservationIgnored private var wipes: [PendingWipe] = []
     /// An unread list is never replaced.
     @ObservationIgnored private var hasReadWipes = false
@@ -987,11 +989,13 @@ enum WipeAnswer { case ordered, notOrdered, silent }
 
     /// Returns whether the server no longer accepts the password.
     @discardableResult
-    private func revokePassword(of server: any AccountServer) async -> Bool {
+    private func revokePassword(of server: any AccountServer, isOfRemovedAccount: Bool = false) async -> Bool {
         // A task of its own, because a cancelled sign-in must still revoke its password.
         let revocation = Task { try await server.revokePassword() }
         guard case let .failure(error) = await revocation.result else { return true }
         logger.error("Could not revoke a password: \(error.logCode, privacy: .public), \(String(describing: error), privacy: .private)")
+        // A cancelled sign-in has no retry which would use up the wait.
+        if isOfRemovedAccount { revocationThrottle = max(revocationThrottle, (error as? ServerError)?.throttlePause ?? .zero) }
         return error as? ServerError == .unauthorized
     }
 
@@ -1004,18 +1008,19 @@ enum WipeAnswer { case ordered, notOrdered, silent }
     /// Tries again until the server no longer accepts any password of a removed account.
     private func followRevocations(startingAfter pause: Duration) {
         guard !hasReadAccountsToRevoke || !accountsToRevoke.isEmpty, revocations == nil else { return }
-        revocations = Task { [weak self, sleep = services.sleep] in
-            var pause = pause
+        revocations = Task { [weak self, sleep = services.sleep, throttle = revocationThrottle] in
+            var pause = max(pause, throttle)
             while !Task.isCancelled {
                 if pause > .zero { await sleep(pause) }
                 guard !Task.isCancelled, let self, await !revokeWaitingPasswords() else { return }
-                pause = min(max(pause * 2, Self.firstRevocationPause), Self.longestRevocationPause)
+                pause = max(min(max(pause * 2, Self.firstRevocationPause), Self.longestRevocationPause), revocationThrottle)
             }
         }
     }
 
     /// Returns whether nothing is left to do.
     private func revokeWaitingPasswords() async -> Bool {
+        revocationThrottle = .zero
         if !hasReadAccountsToRevoke { saveAccountsToRevoke() }
         for account in accountsToRevoke { await revokePassword(ofRemoved: account) }
         let isDone = hasReadAccountsToRevoke && accountsToRevoke.isEmpty
@@ -1029,7 +1034,7 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         do {
             if let password = try await savedPassword(of: account.id) {
                 let server = services.server(account.server, account.loginName, password)
-                guard await revokePassword(of: server) else { return false }
+                guard await revokePassword(of: server, isOfRemovedAccount: true) else { return false }
             }
         } catch {
             logger.error("Could not read a password to revoke it: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")

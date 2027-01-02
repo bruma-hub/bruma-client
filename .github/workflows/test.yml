@@ -132,6 +132,10 @@ jobs:
           exit "${status:-0}"
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with: { path: build/compiled, key: "compiled-app-${{ env.XCODE }}-${{ github.run_id }}-${{ github.run_attempt }}" }
+      # Nothing is signed here, so this cannot tell whether macOS will load the libraries; a signed local build checks that.
+      - name: Check that the app holds the libraries it loads
+        working-directory: app
+        run: sh scripts/check-bundle.sh --unsigned build/Build/Products/Debug/*.app
       - name: Run the app's tests
         working-directory: app
         run: |

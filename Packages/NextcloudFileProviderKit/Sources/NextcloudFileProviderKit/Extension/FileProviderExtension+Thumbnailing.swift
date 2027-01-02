@@ -38,7 +38,7 @@ extension FileProviderExtension: NSFileProviderThumbnailing {
             itemIdentifiers,
             size,
             ncAccount,
-            ncKit,
+            remote,
             dbManager,
             domain,
             { id, data, error in perItemBox.value(id, data, error) },

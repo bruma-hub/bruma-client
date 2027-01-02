@@ -113,7 +113,7 @@ extension FileProviderExtension {
         defer { reserved.forEach { dbManager.transfers.endItemModification(ocId: $0) } }
         guard reserved == items else { throw ErrorPolicy.error(for: .changedMeanwhile) }
 
-        let comparison = VersionComparison(account: ncAccount, remoteInterface: ncKit, dbManager: dbManager, log: log)
+        let comparison = VersionComparison(account: ncAccount, remoteInterface: remote, dbManager: dbManager, log: log)
         let item = try await comparison.serverVersion(of: question.itemIdentifier)
         let isAboutUnsentChanges = question.situation == QuestionSituation.folderHoldsUnsentChanges.rawValue
         let holdsUnsentChanges = try choice == .deleteAnyway && dbManager.holdsUnsentChanges(inFolder: question.itemIdentifier)

@@ -13,7 +13,11 @@
     }
 
     /// For a window the user asked for with a click.
-    func show(_ open: () -> Void) {
+    ///
+    /// - Parameter leavePanel: Closes the status panel, if the click was in it.
+    func show(leaving leavePanel: () -> Void = {}, _ open: () -> Void) {
+        // Over a full-screen app the hidden panel otherwise stays the window that gets the keys.
+        leavePanel()
         // The icon first: an app which changes to have one after it asked to be active can stay behind the others.
         setDockIcon(true)
         open()

@@ -10,6 +10,8 @@ public protocol HTTPClient: Sendable {
 public enum ServerError: Error, Equatable {
     case unreachable, unavailable, unauthorized
     case unexpectedResponse(Int)
+    /// The server limits attempts, with the wait it asked for if it named one in seconds.
+    case throttled(retryAfter: Duration?)
     case insecureRedirect
     case cancelled
 
@@ -21,9 +23,23 @@ public enum ServerError: Error, Equatable {
     init(status: Int) {
         self = switch status {
         case 401: .unauthorized
+        case 429: .throttled(retryAfter: nil)
         case 502, 503, 504: .unavailable
         default: .unexpectedResponse(status)
         }
+    }
+
+    init(response: HTTPURLResponse) {
+        self.init(status: response.statusCode)
+        if case .throttled = self, let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap({ Int($0) }) {
+            self = .throttled(retryAfter: .seconds(seconds))
+        }
+    }
+
+    /// How long to leave alone a server that limits attempts; nil after any other error.
+    public var throttlePause: Duration? {
+        guard case let .throttled(retryAfter) = self else { return nil }
+        return min(max(retryAfter ?? .seconds(300), .seconds(30)), .seconds(3600))
     }
 }
 
@@ -35,6 +51,7 @@ extension ServerError: LocalizedError {
             case .unavailable: "server unavailable"
             case .unauthorized: "sign-in refused"
             case let .unexpectedResponse(status): "unexpected response \(status)"
+            case .throttled: "server is limiting attempts"
             case .insecureRedirect: "insecure redirect"
             case .cancelled: "check cancelled"
         }
@@ -46,7 +63,7 @@ extension HTTPClient {
         let (body, response) = try await send(request)
         // A proxy or portal can answer 401 itself, which says nothing about the password.
         if response.statusCode == 401, Self.isForeign(body) { throw .unavailable }
-        guard 200 ..< 300 ~= response.statusCode else { throw ServerError(status: response.statusCode) }
+        guard 200 ..< 300 ~= response.statusCode else { throw ServerError(response: response) }
         return (body, response.statusCode)
     }
 

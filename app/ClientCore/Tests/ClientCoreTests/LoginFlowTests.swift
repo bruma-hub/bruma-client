@@ -3,6 +3,7 @@
 
 import ClientCore
 import Foundation
+import Synchronization
 import Testing
 
 actor StubHTTPClient: HTTPClient {
@@ -47,7 +48,7 @@ struct LoginFlowTests {
     }
 
     func signIn(_ http: StubHTTPClient, server: URL? = nil) async throws -> LoginResult {
-        let flow = LoginFlow(http: http, pollInterval: .zero)
+        let flow = LoginFlow(http: http, pollInterval: .zero, sleep: { _ in })
         return try await flow.waitForSignIn(flow.start(server: server ?? self.server))
     }
 
@@ -158,6 +159,18 @@ struct LoginFlowTests {
         let http = StubHTTPClient([Self.started(), failure, Self.signedIn()])
 
         #expect(try await signIn(http).loginName == "ana")
+    }
+
+    @Test func waitsLongerAndSaysSoWhileTheServerLimitsAttempts() async throws {
+        let pauses = Mutex<[Duration]>([])
+        let told = Mutex<[Bool]>([])
+        let http = StubHTTPClient([Self.started(), .status(429), Self.signedIn()])
+        let flow = LoginFlow(http: http, pollInterval: .zero, sleep: { pause in pauses.withLock { $0.append(pause) } })
+
+        _ = try await flow.waitForSignIn(flow.start(server: server), throttled: { value in told.withLock { $0.append(value) } })
+
+        #expect(pauses.withLock { $0 } == [.seconds(30)])
+        #expect(told.withLock { $0 } == [true, false])
     }
 
     @Test func stopsOnOtherFailures() async {

@@ -180,7 +180,7 @@ import Observation
             reveal(location, within: location)
             return nil
         }
-        guard let path = row.path, let root = await session.location() else { return "macOS did not say where this item is." }
+        guard let path = row.path, let root = await session.location() else { return "macOS did not say where this item is. Try again in a moment." }
         reveal(path.isEmpty ? root : root.appending(path: path), within: root)
         return nil
     }

@@ -497,7 +497,8 @@ struct NotificationPermissionTests {
 
         await notifier().sayNotThereYet(name: "Site plan.pdf", account: UUID(), browser: browser)
 
-        #expect(system.notices.map(\.title) == ["“Site plan.pdf” is not in Finder yet"])
+        #expect(system.notices.map(\.title) == ["“Site plan.pdf”"])
+        #expect(system.notices.map(\.body) == ["This item is not in Finder yet."])
         #expect(system.notices.first?.browser == browser)
     }
 

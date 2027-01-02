@@ -23,6 +23,8 @@ struct StatusContent {
     var awaitsImport = false
     var hasAskedMacOS = false
     var askMacOSFailure: String?
+    var canAskMacOS = true
+    var canCheckForChanges = true
     var canAddAccount = true
     /// What the user chose, also before every engine answered.
     var isPaused = false
@@ -55,6 +57,8 @@ extension StatusContent {
         awaitsImport = !waiting.isEmpty
         hasAskedMacOS = waiting.contains(where: \.hasAskedMacOS)
         askMacOSFailure = waiting.lazy.compactMap(\.askMacOSFailure).first
+        canAskMacOS = waiting.contains { !$0.hasAskedMacOS }
+        canCheckForChanges = model.canCheckForChanges
     }
 }
 

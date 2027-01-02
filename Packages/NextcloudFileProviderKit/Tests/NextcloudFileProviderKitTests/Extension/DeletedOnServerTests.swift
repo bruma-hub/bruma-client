@@ -8,6 +8,7 @@ import GRDB
 @testable import NextcloudFileProviderKit
 import NextcloudFileProviderKitMocks
 import NextcloudFileProviderXPC
+import NextcloudKit
 @testable import TestInterface
 import os
 import Testing
@@ -2209,5 +2210,92 @@ extension BlockSyncTests {
             #expect(fixture.files["Folder/Report.txt"] == mine)
             #expect(try fixture.failures.isEmpty)
         }
+    }
+}
+
+/// An edit which waits because somebody else has locked the file on the server.
+@Suite("Uploads refused for a lock", .timeLimit(.minutes(10)))
+struct LockedUploadTests {
+    private static let report = "Folder/Report.txt"
+
+    /// A lock somebody takes, seen by the next search for changes. By default a person's, as from the web interface.
+    private func lock(by owner: String, type: Int = 0, in fixture: UnknownItemFixture) async throws {
+        fixture.server[Self.report]?.lockOwner = owner
+        fixture.server[Self.report]?.lockOwnerType = type
+        fixture.server[Self.report]?.lockToken = "files_lock/held"
+        try await search(fixture, version: "locked")
+    }
+
+    private func unlock(_ fixture: UnknownItemFixture) async throws {
+        fixture.server[Self.report]?.lockToken = nil
+        try await search(fixture, version: "unlocked")
+    }
+
+    /// The file keeps its ETag, so that its unsent edit raises no question about versions.
+    private func search(_ fixture: UnknownItemFixture, version: String) async throws {
+        for path in ["", "Folder"] {
+            fixture.server[path]?.etag = "\(path)-\(version)"
+        }
+        try await fixture.search()
+    }
+
+    private func reasons(_ fixture: UnknownItemFixture) async throws -> [SyncFailureKind] {
+        let list: OpenFailureList? = await UnknownItemFixture.waitForAnswer { answer in
+            fixture.provider.getOpenFailures { list, _ in answer(list) }
+        }
+        return try #require(list).failures.filter { $0.operation != .scan }.map(\.kind)
+    }
+
+    @Test func theLockIsTheReasonUntilItIsGone() async throws {
+        let fixture = try await UnknownItemFixture.withEditedFiles()
+        defer { fixture.finish() }
+        try await lock(by: "other", in: fixture)
+
+        #expect(try await fixture.offer(.report).error != nil)
+        #expect(try await reasons(fixture) == [.lockedByOthers])
+
+        try await unlock(fixture)
+        #expect(try await reasons(fixture) == [.temporary])
+    }
+
+    @Test(arguments: [
+        ("text", NKLockType.app.rawValue, SyncFailureKind.lockedByApp),
+        ("user", NKLockType.token.rawValue, SyncFailureKind.lockedByApp),
+        ("other", 7, SyncFailureKind.locked),
+        // The person's own lock is no reason.
+        ("user", NKLockType.user.rawValue, SyncFailureKind.temporary),
+    ])
+    func theKindOfTheLockDecidesTheReason(owner: String, type: Int, reason: SyncFailureKind) async throws {
+        let fixture = try await UnknownItemFixture.withEditedFiles()
+        defer { fixture.finish() }
+        try await lock(by: owner, type: type, in: fixture)
+        fixture.provider.failureLog.record(CocoaError(.fileWriteUnknown), of: .init(kind: .modify, item: .init(UnknownItemFixture.identifier(42))))
+
+        #expect(try await reasons(fixture) == [reason])
+    }
+
+    @Test func aLockWhichEndedIsNoReason() async throws {
+        let fixture = try await UnknownItemFixture.withEditedFiles()
+        defer { fixture.finish() }
+        try await lock(by: "other", in: fixture)
+        // A search would clear the ended lock, so the stored one is ended here.
+        var row = try #require(fixture.manager.itemMetadata(ocId: UnknownItemFixture.identifier(42)))
+        row.lockTimeOut = Date(timeIntervalSinceNow: -60)
+        fixture.manager.addItemMetadata(row)
+        fixture.provider.failureLog.record(CocoaError(.fileWriteUnknown), of: .init(kind: .modify, item: .init(UnknownItemFixture.identifier(42))))
+
+        #expect(try await reasons(fixture) == [.temporary])
+    }
+
+    /// Nobody needs to hold a lock to download, and another reason stays what it is.
+    @Test func onlyAChangeWhichWaitsForTheLockNamesIt() async throws {
+        let fixture = try await UnknownItemFixture.withEditedFiles()
+        defer { fixture.finish() }
+        try await lock(by: "other", in: fixture)
+        let item = NSFileProviderItemIdentifier(UnknownItemFixture.identifier(42))
+        fixture.provider.failureLog.record(CocoaError(.fileWriteUnknown), of: .init(kind: .fetch, item: item))
+        fixture.provider.failureLog.record(NSFileProviderError(.serverUnreachable), of: .init(kind: .modify, item: item))
+
+        #expect(try await Set(reasons(fixture)) == [.temporary, .serverUnreachable])
     }
 }

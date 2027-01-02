@@ -186,7 +186,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
         if account.isPasswordUnsaved {
             rows.append(ActivityRow(
                 id: "password-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
-                detail: "The password could not be saved for the next start. The app keeps trying."
+                detail: "The password could not be saved for the next start. Bruma keeps trying."
             ))
         }
         rows += account.questions.map { row(for: $0, in: account) }
@@ -194,7 +194,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             let more = account.unlistedQuestions == 1 ? "question is" : "questions are"
             var row = ActivityRow(
                 id: "more-questions-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
-                detail: "\(account.unlistedQuestions) more \(more) not listed here."
+                detail: "\(account.unlistedQuestions.grouped) more \(more) not listed here."
             )
             row.urgency = .question
             row.buttons = [ActivityButton(title: "Show Next", action: .showNextQuestions)]
@@ -219,7 +219,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             let more = account.unlistedProblems == 1 ? "item that is not synced is" : "items that are not synced are"
             rows.append(ActivityRow(
                 id: "more-problems-\(account.id)", section: .needsAttention, account: account.id, name: account.name,
-                detail: "\(account.unlistedProblems) more \(more) not listed here."
+                detail: "\(account.unlistedProblems.grouped) more \(more) not listed here."
             ))
         }
         var queueRows = Set<String>()
@@ -243,7 +243,7 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
             let more = account.unlistedWaiting == 1 ? "item is" : "items are"
             rows.append(ActivityRow(
                 id: "more-waiting-\(account.id)", section: .waiting, account: account.id, name: account.name,
-                detail: "\(account.unlistedWaiting) more \(more) waiting than this section lists."
+                detail: "\(account.unlistedWaiting.grouped) more \(more) waiting than this section lists."
             ))
         }
         if account.isAwaitingImport, account.databaseProblem == nil {
@@ -251,7 +251,8 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
                 id: "import-\(account.id)", section: .waiting, account: account.id, name: account.name, detail: "macOS has not read this folder again."
             )
             if account.hasAskedMacOS { row.note = "macOS was asked." }
-            row.buttons = [ActivityButton(title: "Ask macOS Again", action: .askMacOSAgain)]
+            // Another press would send nothing while macOS works on the request.
+            row.buttons = [ActivityButton(title: "Ask macOS Again", action: .askMacOSAgain, isEnabled: !account.hasAskedMacOS)]
             rows.append(row)
         }
         rows += account.onlyHere.map { file in
@@ -450,7 +451,7 @@ public struct ShortList: Sendable {
             return
         }
         self.rows = showsAll ? rows : Array(rows.prefix(Self.limit))
-        let title = showsAll ? "Show Less" : "Show All (\(rows.count))"
-        toggle = Toggle(title: title, accessibilityLabel: showsAll ? "\(title) of \(section)" : "\(title), \(hidden) hidden in \(section)")
+        let title = showsAll ? "Show Less" : "Show All (\(rows.count.grouped))"
+        toggle = Toggle(title: title, accessibilityLabel: showsAll ? "\(title) of \(section)" : "\(title), \(hidden.grouped) hidden in \(section)")
     }
 }

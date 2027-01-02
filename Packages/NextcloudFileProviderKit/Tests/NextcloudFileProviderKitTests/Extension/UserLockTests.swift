@@ -102,7 +102,7 @@ struct UserLockTests {
 
         let error = await perform(.lock, in: fixture)
 
-        #expect(error?.localizedDescription == "Someone else has locked this file.")
+        #expect(error?.localizedDescription == "This file is locked on the server. Try again later.")
         #expect(try !stored(fixture).lock)
     }
 
@@ -266,7 +266,7 @@ struct UserLockTests {
         fixture.server["Folder/Report.txt"]?.lockToken = "files_lock/held"
 
         for action in [NSFileProviderExtensionActionIdentifier.lock, .unlock] {
-            #expect(await perform(action, in: fixture)?.localizedDescription == "An app has locked this file.")
+            #expect(await perform(action, in: fixture)?.localizedDescription == "An app has locked this file. Close the file in that app, then try again.")
         }
 
         #expect(fixture.server.requests(method: "LOCK").isEmpty)

@@ -177,7 +177,7 @@ struct ShareRequestTests {
 
         let error = await #expect(throws: NSError.self) { try await requests(remote, log: log).create(draft, of: "/Secret name.txt", permissions: 1) }
 
-        #expect(error?.localizedDescription == "Your server refused the request.")
+        #expect(error?.localizedDescription == "Your server refused the request. Check that you are allowed to do this on the server, then try again.")
         let deadline = ContinuousClock.now + asyncTestTimeout
         while await log.entries.isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
@@ -194,7 +194,7 @@ struct ShareRequestTests {
             try await requests(remote).update("7", permissions: nil, password: .set(Secret("k7+x")), expiry: .keep)
         }
 
-        #expect(error?.localizedDescription == "Your server refused the request.")
+        #expect(error?.localizedDescription == "Your server refused the request. Check that you are allowed to do this on the server, then try again.")
     }
 
     // MARK: - On the wire

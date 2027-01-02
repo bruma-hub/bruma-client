@@ -84,7 +84,7 @@ public struct PreservedFiles: Codable, Identifiable, Hashable, Sendable {
             )
         }
         if notes.contains(.notChecked) {
-            problems.append("The folder was turned off, so the app could not check it. Links and empty folders in it can be missing.")
+            problems.append("The folder was turned off, so Bruma could not check it. Links and empty folders in it can be missing.")
         }
         if notes.contains(.locationUnknown) {
             problems.append("macOS did not say where it kept files that were not uploaded. They can be in a folder of this account in ~/Library/CloudStorage.")

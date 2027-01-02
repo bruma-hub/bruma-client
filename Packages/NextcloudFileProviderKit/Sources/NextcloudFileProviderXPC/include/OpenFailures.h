@@ -51,7 +51,13 @@ typedef NS_ENUM(NSInteger, SyncFailureKind) {
     /** Somebody deleted the file on the server, or the folder, while it was changed here. It waits for the user. */
     SyncFailureKindDeletedOnServer = 13,
     /** The item was moved into a folder that an ignored pattern keeps on this Mac, and stays where it was on the server. */
-    SyncFailureKindKeptBackFolder = 14
+    SyncFailureKindKeptBackFolder = 14,
+    /** This and the two below are never stored: said instead of SyncFailureKindTemporary while a lock is on the file. Here a person's, not one's own. */
+    SyncFailureKindLockedByOthers = 15,
+    /** A program's lock, also one of a program of this person. */
+    SyncFailureKindLockedByApp = 16,
+    /** A lock which does not say who holds it. */
+    SyncFailureKindLocked = 17
 };
 
 /**

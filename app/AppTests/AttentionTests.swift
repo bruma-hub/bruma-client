@@ -56,6 +56,26 @@ struct AttentionTests {
         #expect(notifier.attention.map(\.action) == [.signIn, .show, .show, .none])
     }
 
+    /// macOS cuts a long title off, and shows a body whole.
+    @Test func aQuestionHasTheFilesNameAsTitleAndIsSaidInTheBody() async {
+        await announcer.announce(state(account(questions: [question("1")])))
+
+        #expect(titles == ["“Plan.pdf”"])
+        #expect(notifier.attention.map(\.body) == ["“Plan.pdf” was not deleted, because it was changed on the server."])
+    }
+
+    @Test func aDatabaseProblemHasTheAccountsNameAsTitle() async {
+        let problem = DatabaseProblem(kind: .newerVersion)
+        let damaged = AttentionAccount(
+            id: ana, name: "Ana Ruiz", server: "cloud.example.com", status: AccountStatus(isFolderEnabled: true, databaseProblem: problem),
+            questions: [], unlistedQuestions: 0, isComplete: true
+        )
+        await announcer.announce(state(damaged))
+
+        #expect(titles == ["Ana Ruiz"])
+        #expect(notifier.attention.map(\.body) == [problem.text(account: "Ana Ruiz")])
+    }
+
     @Test func aTemporaryFailureIsNotSaid() async {
         await announcer.announce(state(account(problems: [SyncProblem(path: "a", name: "a", failure: .temporary, itemIdentifier: "a")])))
 
@@ -68,8 +88,7 @@ struct AttentionTests {
         await announcer.announce(state(account(problems: [full], questions: [question("1"), question("2")]), account(bob, needsSignIn: true)))
 
         #expect(titles == [
-            "Server storage is full", "“Plan.pdf” was not deleted, because it was changed on the server.",
-            "“Plan.pdf” was not deleted, because it was changed on the server.", "Sign in to files.example.org",
+            "Server storage is full", "“Plan.pdf”", "“Plan.pdf”", "Sign in to files.example.org",
         ])
     }
 

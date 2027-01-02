@@ -6,7 +6,7 @@ import Foundation
 import Testing
 
 struct StorageTests {
-    private func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file)) }
+    private func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file).locale(Locale(identifier: "en_US"))) }
 
     @Test func theTotalIsWhatIsUsedAndWhatIsLeft() throws {
         let storage = try #require(Storage(used: "250", available: "750"))

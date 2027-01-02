@@ -3,6 +3,11 @@
 
 import Foundation
 
+public extension Int {
+    /// With the thousands marked as in English, which the interface is in.
+    var grouped: String { formatted(.number.locale(Locale(identifier: "en_US"))) }
+}
+
 /// How a state is shown.
 public enum StatusText {
     public enum Tint: Sendable { case secondary, accent, green, yellow }
@@ -106,7 +111,7 @@ public enum StatusText {
                 Look(title: "Server Storage Is Full", menuBarSymbol: "externaldrive.badge.exclamationmark", rowSymbol: warning, tint: .yellow)
             case let .notSynced(count):
                 Look(
-                    title: count.map { $0 == 1 ? "1 Item Not Synced" : "\($0) Items Not Synced" } ?? "Some Items Not Synced",
+                    title: count.map { $0 == 1 ? "1 Item Not Synced" : "\($0.grouped) Items Not Synced" } ?? "Some Items Not Synced",
                     menuBarSymbol: "exclamationmark.triangle", rowSymbol: warning, tint: .yellow
                 )
             case .paused:
@@ -125,14 +130,14 @@ public enum StatusText {
                 Look(title: "Syncing…", menuBarSymbol: arrows, rowSymbol: arrows, tint: .accent)
             case let .onlyOnThisMac(count):
                 Look(
-                    title: count == 1 ? "1 File Only on This Mac" : "\(count) Files Only on This Mac",
+                    title: count == 1 ? "1 File Only on This Mac" : "\(count.grouped) Files Only on This Mac",
                     menuBarSymbol: "cloud", rowSymbol: "internaldrive", tint: .secondary
                 )
             case .checkingDownloads:
                 Look(title: "Checking Downloads…", menuBarSymbol: "cloud", rowSymbol: arrows, tint: .secondary)
             case let .downloadsLeft(count):
                 Look(
-                    title: count == 1 ? "1 File to Download" : "\(grouped(count)) Files to Download",
+                    title: count == 1 ? "1 File to Download" : "\(count.grouped) Files to Download",
                     menuBarSymbol: "cloud", rowSymbol: "arrow.down.circle", tint: .secondary
                 )
             case .upToDate:
@@ -149,15 +154,11 @@ public enum StatusText {
     public static func kept(_ kept: KeptDownloads) -> String {
         switch kept {
             case .checking: "Checking…"
-            case let .missing(count): count == 1 ? "1 file still to download" : "\(grouped(count)) files still to download"
+            case let .missing(count): count == 1 ? "1 file still to download" : "\(count.grouped) files still to download"
             case .unreadable(0): "Some folders could not be read"
             case let .unreadable(count): "\(Self.kept(.missing(count))); some folders could not be read"
             case .complete: "Everything you keep downloaded is on this Mac"
         }
-    }
-
-    private static func grouped(_ count: Int) -> String {
-        count.formatted(.number.locale(Locale(identifier: "en_US")))
     }
 
     /// The one in the menu bar.
@@ -202,7 +203,7 @@ public enum StatusText {
                 return lines("macOS has not read the folder again. Changes on this Mac and on the server can wait for that.", kept)
             case .paused:
                 guard let count = context.filesWaiting, count > 0 else { return nil }
-                return "\(grouped(count)) \(count == 1 ? "file" : "files") waiting"
+                return "\(count.grouped) \(count == 1 ? "file" : "files") waiting"
             case .serverUnavailable:
                 return context.server.map { "\($0) is not responding" }
             case .serverThrottling:
@@ -212,10 +213,10 @@ public enum StatusText {
                 return "Changes for \(server) will sync when you reconnect"
             case .storageFull:
                 let count = context.itemsWaitingForSpace
-                return count == 0 ? hidden : lines("\(count) \(count == 1 ? "file" : "files") waiting to upload", kept)
+                return count == 0 ? hidden : lines("\(count.grouped) \(count == 1 ? "file" : "files") waiting to upload", kept)
             case .needsAttention:
                 let count = context.filesOnlyHere
-                return count == 0 ? hidden : lines("\(count) \(count == 1 ? "file" : "files") only on this Mac", kept)
+                return count == 0 ? hidden : lines("\(count.grouped) \(count == 1 ? "file" : "files") only on this Mac", kept)
             case .notSynced, .onlyOnThisMac:
                 return hidden ?? (context.isEverythingElseSynced ? "Other files are up to date" : nil)
             case .upToDate:
@@ -234,6 +235,6 @@ public enum StatusText {
         let bytes = max(0, progress.totalBytes - progress.completedBytes)
             .formatted(.byteCount(style: .file).locale(Locale(identifier: "en_US")))
         guard let count = progress.fileCount, count > 0 else { return "\(bytes) left" }
-        return "\(grouped(count)) \(count == 1 ? "file" : "files"), \(bytes) left"
+        return "\(count.grouped) \(count == 1 ? "file" : "files"), \(bytes) left"
     }
 }

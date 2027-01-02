@@ -65,8 +65,10 @@ enum KeptRoom {
     static func refusal(needed: Int64, free: Int64?) -> Error? {
         guard needed > 0, let free, needed > free - margin else { return nil }
         let format = String(localized: "This Mac does not have enough free space to keep everything downloaded. It needs about %@ more, and %@ are free, of which 1 GB stays free.", bundle: .module)
+        // In English, like the sentence around them.
+        let style = ByteCountFormatStyle(style: .file, locale: Locale(identifier: "en_US"))
         return NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError, userInfo: [
-            NSLocalizedDescriptionKey: String(format: format, needed.formatted(.byteCount(style: .file)), free.formatted(.byteCount(style: .file))),
+            NSLocalizedDescriptionKey: String(format: format, needed.formatted(style), free.formatted(style)),
         ])
     }
 }

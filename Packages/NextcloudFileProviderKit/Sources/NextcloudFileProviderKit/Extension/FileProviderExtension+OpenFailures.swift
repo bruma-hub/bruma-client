@@ -6,6 +6,7 @@
 import Foundation
 import NextcloudCapabilitiesKit
 import NextcloudFileProviderXPC
+import NextcloudKit
 import os
 
 /// Runs one check at a time. All requests made during a run share the next one.
@@ -49,7 +50,7 @@ extension FileProviderExtension {
 
     public func getOpenFailures(completionHandler: (@Sendable (OpenFailureList?, (any Error)?) -> Void)?) {
         do {
-            try completionHandler?(failureLog.list(), nil)
+            try completionHandler?(namingLocks(in: failureLog.list()), nil)
         } catch {
             logger.error("Cannot list the failures.", [.error: error])
             completionHandler?(nil, NSError(.databaseUnavailable))
@@ -72,7 +73,7 @@ extension FileProviderExtension {
     }
 
     public func getReportFacts(completionHandler: (@Sendable (OpenFailureList?, String?) -> Void)?) {
-        let failures = try? failureLog.list()
+        let failures = (try? failureLog.list()).map(namingLocks)
         let account = ncKitAccount
         Task { [log] in
             // The app reads the log files after this answer.
@@ -83,6 +84,36 @@ extension FileProviderExtension {
             }
             completionHandler?(failures, version)
         }
+    }
+
+    /// A change which waits while its file is locked is listed with the lock as the reason, as long as the stored lock holds.
+    private func namingLocks(in list: OpenFailureList) -> OpenFailureList {
+        guard let dbManager, let user = ncAccount?.id else { return list }
+        var isChanged = false
+        let failures = list.failures.map { failure in
+            guard failure.kind == .temporary, failure.operation == .modify || failure.operation == .delete,
+                  let item = dbManager.itemMetadata(ocId: failure.itemIdentifier),
+                  item.lock, item.lockTimeOut.map({ $0 > Date() }) ?? true
+            else { return failure }
+            let kind: SyncFailureKind
+            switch item.lockOwnerType.flatMap(NKLockType.init(rawValue:)) {
+                // A person's own lock does not refuse their changes.
+                case .user? where item.lockOwner == user: return failure
+                case .user?: kind = .lockedByOthers
+                case .app?, .token?: kind = .lockedByApp
+                default: kind = .locked
+            }
+            isChanged = true
+            return OpenFailure(
+                itemIdentifier: failure.itemIdentifier, operation: failure.operation, kind: kind, name: failure.name, path: failure.path, date: failure.date
+            )
+        }
+        guard isChanged else { return list }
+        return OpenFailureList(
+            failures: failures, totalCount: list.totalCount, hasReadRemoteChanges: list.hasReadRemoteChanges, isAwaitingImport: list.isAwaitingImport,
+            hasKeptItems: list.hasKeptItems, isListingKeptItems: list.isListingKeptItems, missingKeptFiles: list.missingKeptFiles,
+            hasUnreadableKeptFolders: list.hasUnreadableKeptFolders, itemCount: list.itemCount, unlistedWaitingForServer: list.unlistedWaitingForServer
+        )
     }
 
     ///

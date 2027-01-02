@@ -15,6 +15,8 @@ struct Attention: Equatable {
     /// What it is about. It is said again only with one of these that is new, or was over in between.
     let keys: [String]
     let title: String
+    /// What is too long for a title, which macOS cuts off.
+    var body: String?
     let action: Action
     let account: UUID?
 }
@@ -57,10 +59,10 @@ struct AttentionState: Equatable {
 
 private extension AttentionAccount {
     var events: [Attention] {
-        func event(_ scope: String, _ title: String, _ action: Attention.Action = .show, detail: String = "", keys: [String]? = nil) -> Attention {
+        func event(_ scope: String, _ title: String, _ action: Attention.Action = .show, body: String? = nil, detail: String = "", keys: [String]? = nil) -> Attention {
             Attention(
                 identifier: "\(ShareNotice.identifierPrefix(of: id))\(scope)\(detail)", keys: keys ?? ["\(scope)/\(id.uuidString)/\(detail)"],
-                title: title, action: action, account: id
+                title: title, body: body, action: action, account: id
             )
         }
         var events: [Attention] = []
@@ -71,14 +73,13 @@ private extension AttentionAccount {
         let failing = status.problems.filter { $0.waitsForUser && !$0.isQuota && !$0.isRefusedLogin && !$0.isReading && !asked.contains($0.id) }
         if !failing.isEmpty {
             let isCounted = status.unlistedProblems == 0 && !status.isTotalUnknown
-            let title = !isCounted ? "Items couldn’t be synced" : failing.count == 1 ? "1 item couldn’t be synced" : "\(failing.count) items couldn’t be synced"
+            let title = !isCounted ? "Items couldn’t be synced" : failing.count == 1 ? "1 item couldn’t be synced" : "\(failing.count.grouped) items couldn’t be synced"
             events.append(event("item", title, keys: failing.map { "item/\(id.uuidString)/\($0.id)" }))
         }
         for question in questions {
-            let title = question.text.contains(question.name) ? question.text : "“\(question.name)”: \(question.text)"
-            events.append(event("question", title, detail: "\(question.id)-\(question.isHeld ? "held" : "versions")"))
+            events.append(event("question", "“\(question.name)”", body: question.text, detail: "\(question.id)-\(question.isHeld ? "held" : "versions")"))
         }
-        if let problem = status.databaseProblem { events.append(event("database", problem.text(account: name))) }
+        if let problem = status.databaseProblem { events.append(event("database", name, body: problem.text(account: name))) }
         return events
     }
 }

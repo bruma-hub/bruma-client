@@ -194,7 +194,7 @@ private actor FakeShareService: ShareService {
         await model.delete(link)
 
         #expect(model.shares == [link])
-        #expect(model.message == "Bruma’s sync extension did not answer.")
+        #expect(model.message == "Bruma did not answer. Try again in a moment.")
     }
 
     @Test func anAccountWhichNeedsSignInSaysSo() async {

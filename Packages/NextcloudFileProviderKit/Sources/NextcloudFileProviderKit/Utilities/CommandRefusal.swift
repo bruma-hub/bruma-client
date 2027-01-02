@@ -11,7 +11,7 @@ enum CommandRefusal {
     }
 
     static var refused: NSError {
-        error(String(localized: "Your server refused the request.", bundle: .module))
+        error(String(localized: "Your server refused the request. Check that you are allowed to do this on the server, then try again.", bundle: .module))
     }
 
     static var unknownItem: NSError {
@@ -19,12 +19,12 @@ enum CommandRefusal {
     }
 
     static var lockedByApp: NSError {
-        error(String(localized: "An app has locked this file.", bundle: .module))
+        error(String(localized: "An app has locked this file. Close the file in that app, then try again.", bundle: .module))
     }
 
     static func locked(by name: String?) -> NSError {
         guard let name, !name.isEmpty else {
-            return error(String(localized: "Someone else has locked this file.", bundle: .module))
+            return error(String(localized: "This file is locked on the server. Try again later.", bundle: .module))
         }
 
         return error(String(localized: "\(name) has locked this file.", bundle: .module))

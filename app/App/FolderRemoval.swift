@@ -83,7 +83,7 @@ enum FolderRemovalError: LocalizedError, Equatable {
             case .notLocated:
                 "\(outcome), because macOS did not say where its folder is. Try again later."
             case .notSaved:
-                "\(outcome), because the app could not save what it has to put back afterwards. Make sure that this Mac has enough free space, and try again."
+                "\(outcome), because Bruma could not save what it has to put back afterwards. Make sure that this Mac has enough free space, and try again."
             case let .notCopied(path):
                 "\(outcome), because “\(path)” exists only on this Mac and could not be copied first. Make sure that it can be read and that this Mac has enough free space, and try again."
             case .turnedOff:

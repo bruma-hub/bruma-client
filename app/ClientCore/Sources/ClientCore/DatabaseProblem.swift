@@ -33,7 +33,7 @@ public struct DatabaseProblem: Equatable, Sendable {
 
         private static func phrase(_ count: Int?, _ one: String, _ many: String) -> String? {
             guard let count else { return "\(many) (number unknown)" }
-            return count == 0 ? nil : "\(count) \(count == 1 ? one : many)"
+            return count == 0 ? nil : "\(count.grouped) \(count == 1 ? one : many)"
         }
 
         /// What can happen to files because of what is lost.

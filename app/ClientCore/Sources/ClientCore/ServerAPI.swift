@@ -85,6 +85,13 @@ public struct ServerAPI: Sendable {
         return quota
     }
 
+    /// The picture of the account's user, nil if it is too large for one.
+    public func avatar(userID: String) async throws(ServerError) -> Data? {
+        let url = server.appending(path: "index.php/avatar").appending(path: userID).appending(path: "64")
+        let (body, _) = try await http.successfulResponse(to: request("GET", url))
+        return body.count <= 500_000 ? body : nil
+    }
+
     /// Where the server's push messages for files are, `nil` if it has none that may be used.
     public func pushEndpoint() async throws(ServerError) -> URL? {
         let url = server.appending(path: "ocs/v2.php/cloud/capabilities")

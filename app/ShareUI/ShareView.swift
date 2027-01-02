@@ -32,7 +32,7 @@ struct ShareView: View {
                 Spacer()
                 if model.needsSignIn {
                     Button("Open Bruma") {
-                        openApp()
+                        openContainingApp()
                         close()
                     }
                 }
@@ -61,12 +61,6 @@ struct ShareView: View {
     private func close() {
         model.close()
         done()
-    }
-
-    private func openApp() {
-        // The extension is in the app's Contents/PlugIns.
-        let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
     @ViewBuilder private func content(_ info: ShareSheetInfo) -> some View {
@@ -135,6 +129,12 @@ struct ShareView: View {
             }
         }
     }
+}
+
+@MainActor func openContainingApp() {
+    // The extension is in the app's Contents/PlugIns.
+    let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
 }
 
 private struct ShareRow: View {

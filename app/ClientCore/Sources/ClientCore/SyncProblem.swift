@@ -60,7 +60,7 @@ public struct SyncProblem: Identifiable, Hashable, Sendable {
 
 /// Why something is not synced.
 public enum SyncFailure: Sendable, CaseIterable {
-    case storageFull, serverUnreachable, signInRequired, notPermitted, inTrash, neverUploaded, neverDownloaded, refused, unconfirmedUpload, deletedOnServer, folderKeptBack, nameTaken, missing, diskFull, temporary
+    case storageFull, serverUnreachable, signInRequired, notPermitted, inTrash, neverUploaded, neverDownloaded, refused, unconfirmedUpload, deletedOnServer, folderKeptBack, nameTaken, missing, diskFull, temporary, lockedByOthers, lockedByApp, locked
 
     fileprivate init?(_ error: any Error) {
         let errors = Array(sequence(first: error as NSError) { $0.userInfo[NSUnderlyingErrorKey] as? NSError })
@@ -122,13 +122,16 @@ public enum SyncFailure: Sendable, CaseIterable {
             case .missing: "missing"
             case .diskFull: "disk full"
             case .temporary: "temporary"
+            case .lockedByOthers: "locked by someone else"
+            case .lockedByApp: "open in an app"
+            case .locked: "locked"
         }
     }
 
     /// Whether the same request can succeed later although nobody changed the item or a permission.
     public var canEndByWaiting: Bool {
         switch self {
-            case .serverUnreachable, .signInRequired, .diskFull, .temporary: true
+            case .serverUnreachable, .signInRequired, .diskFull, .temporary, .lockedByOthers, .lockedByApp, .locked: true
             case .storageFull, .notPermitted, .inTrash, .neverUploaded, .neverDownloaded, .refused, .unconfirmedUpload, .deletedOnServer, .folderKeptBack, .nameTaken, .missing: false
         }
     }
@@ -137,7 +140,7 @@ public enum SyncFailure: Sendable, CaseIterable {
     func reason(for name: String) -> String {
         switch self {
             case .storageFull: "There is not enough storage on the server."
-            case .serverUnreachable: "The server could not be reached or did not answer correctly. The app will try again."
+            case .serverUnreachable: "The server could not be reached or did not answer correctly. Bruma will try again."
             case .signInRequired: "Sign in again to sync this item."
             case .notPermitted: "You don’t have permission to change this item on the server."
             case .inTrash: "This item is in the Trash. Restore it to sync your changes."
@@ -151,6 +154,9 @@ public enum SyncFailure: Sendable, CaseIterable {
             case .missing: "This item or its folder is no longer on the server."
             case .diskFull: "There is not enough free space on this Mac. Uploading a large file needs three times its size free."
             case .temporary: "This item could not be synced yet. macOS will try again."
+            case .lockedByOthers: "Someone else has locked this file on the server."
+            case .lockedByApp: "This file is open in an app. Bruma will try again once it is closed."
+            case .locked: "This file is locked on the server. Bruma will try again."
         }
     }
 
@@ -159,7 +165,7 @@ public enum SyncFailure: Sendable, CaseIterable {
             case .notPermitted: "You don’t have permission to open this on the server."
             // The one kind of reading which is not tried again.
             case .neverDownloaded: "This cannot be opened. The server no longer has it, and it is not on this Mac."
-            case .inTrash, .neverUploaded, .refused, .unconfirmedUpload, .deletedOnServer, .folderKeptBack, .nameTaken, .diskFull, .temporary: "This could not be read yet. The app will try again."
+            case .inTrash, .neverUploaded, .refused, .unconfirmedUpload, .deletedOnServer, .folderKeptBack, .nameTaken, .diskFull, .temporary, .lockedByOthers, .lockedByApp, .locked: "This could not be read yet. Bruma will try again."
             case .storageFull, .serverUnreachable, .signInRequired, .missing: reason(for: "")
         }
     }

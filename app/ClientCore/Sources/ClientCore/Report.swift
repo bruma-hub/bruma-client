@@ -217,7 +217,7 @@ public struct Report: Equatable, Identifiable, Sendable {
             if input.hasUnreadPasswords {
                 missing.append("Not every password could be read. Only what looks like a secret was removed for those.")
             }
-            missing.append("The app’s messages go back only to its last start.")
+            missing.append("Bruma’s messages go back only to its last start.")
             missing.append("Attempts are not counted, so only the last time of each failure is known.")
             lines += ["", "Missing:"] + missing.map { "- \($0)" }
             return lines.joined(separator: "\n") + "\n"
@@ -444,7 +444,7 @@ public struct Report: Equatable, Identifiable, Sendable {
 
         mutating func appLog() -> String {
             guard let entries = input.appLog else {
-                let unread = "The app’s messages could not be read."
+                let unread = "Bruma’s messages could not be read."
                 missing.append(unread)
                 return unread + "\n"
             }

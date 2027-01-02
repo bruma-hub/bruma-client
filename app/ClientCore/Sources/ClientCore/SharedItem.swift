@@ -35,6 +35,8 @@ public struct ShareTarget: Equatable, Sendable {
 /// One notification about new shares.
 public struct ShareNotice: Equatable, Sendable {
     public let identifier, title: String
+    /// What is too long for a title, which macOS cuts off.
+    public var body: String?
     public let shareIDs: [String]
     public let target: ShareTarget
     /// What a click opens instead of showing the target.
@@ -53,7 +55,7 @@ public struct ShareNotice: Equatable, Sendable {
     /// One for many shares that came at once.
     public init(summarizing items: [SharedItem], account: UUID) {
         identifier = Self.identifierPrefix(of: account) + "summary." + (items.first?.id ?? "")
-        title = "\(items.count) items were shared with you"
+        title = "\(items.count.grouped) items were shared with you"
         shareIDs = items.map(\.id)
         target = ShareTarget(account: account, path: nil, fileID: "")
         browser = nil
@@ -62,7 +64,8 @@ public struct ShareNotice: Equatable, Sendable {
     /// The answer to "Show" for an item that is not there.
     public init(notInFinder name: String, account: UUID, browser: URL?) {
         identifier = Self.identifierPrefix(of: account) + "missing"
-        title = "“\(name)” is not in Finder yet"
+        title = "“\(name)”"
+        body = "This item is not in Finder yet."
         shareIDs = []
         target = ShareTarget(account: account, path: nil, fileID: "")
         self.browser = browser

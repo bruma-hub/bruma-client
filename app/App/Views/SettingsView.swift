@@ -22,7 +22,7 @@ struct SettingsView: View {
                 GeneralSettings(deletionWarning: $model.deletionWarning, login: login, showsMenuBar: $showsMenuBar)
             }
             Tab("Accounts", systemImage: "person.crop.circle", value: SettingsPane.accounts) {
-                LiveAccountsSettings(model: model, removal: removal, selection: selection, request: request)
+                LiveAccountsSettings(model: model, removal: removal, selection: selection, request: request, report: report)
             }
             Tab("Advanced", systemImage: "wrench.and.screwdriver", value: SettingsPane.advanced) {
                 AdvancedSettings(
@@ -38,13 +38,12 @@ struct SettingsView: View {
     }
 }
 
-enum SettingsPane {
-    case general, accounts, advanced
-}
-
 /// The pane Settings shows, and the account it was last asked to show.
 @MainActor @Observable final class SettingsSelection {
-    var pane = SettingsPane.general
+    /// Restored at the next launch.
+    var pane = SettingsPane.saved(in: .standard) {
+        didSet { pane.save(in: .standard) }
+    }
     var account: UUID?
 }
 
@@ -53,6 +52,7 @@ private struct LiveAccountsSettings: View {
     let removal: AccountRemoval
     let selection: SettingsSelection
     let request: AddAccountRequest
+    let report: ReportModel
     @Environment(\.openWindow) private var openWindow
     @State private var window: NSWindow?
 
@@ -68,6 +68,11 @@ private struct LiveAccountsSettings: View {
                 request.ask()
                 AppPresence.live.show { openWindow(id: "add-account") }
             },
+            reportProblem: {
+                report.ask(about: nil)
+                AppPresence.live.show { openWindow(id: "report") }
+            },
+            loadAvatar: { await session($0)?.loadAvatar() },
             remove: { id in
                 guard let session = session(id) else { return }
                 Task { [window] in await removal.remove(session, with: removalActions(on: window)) }

@@ -52,7 +52,7 @@ struct ReportModelTests {
 
         #expect(text(report).contains("No account is connected."))
         #expect(text(report).contains("Nothing works."))
-        #expect(text(report).contains("The app’s messages could not be read."))
+        #expect(text(report).contains("Bruma’s messages could not be read."))
     }
 
     @Test func thePasswordOfAnAccountNeverPasses() async throws {

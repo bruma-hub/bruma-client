@@ -49,7 +49,7 @@ enum DownloadRemoval {
         let count = tally.kept
         var text = count == 1
             ? String(localized: "One download could not be removed and is still on this Mac.", bundle: .module)
-            : String(localized: "\(count) downloads could not be removed and are still on this Mac.", bundle: .module)
+            : String(localized: "\(count) downloads could not be removed and are still on this Mac.", bundle: .module, locale: Locale(identifier: "en_US"))
         if tally.removed > 0 {
             text += " " + String(localized: "The other downloads were removed.", bundle: .module)
         }

@@ -19,7 +19,14 @@ struct SignInView: View {
             Spacer()
             HStack {
                 Spacer()
-                Button("Close", action: close).keyboardShortcut(.defaultAction)
+                if hasFailed {
+                    Button("Open Bruma") {
+                        openContainingApp()
+                        close()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+                Button("Close", action: close).keyboardShortcut(hasFailed ? .cancelAction : .defaultAction)
             }
         }
         .padding(20)

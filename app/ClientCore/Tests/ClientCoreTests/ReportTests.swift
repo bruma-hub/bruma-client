@@ -123,7 +123,7 @@ struct ReportTests {
         let all = text(Report(input))
         #expect(all.contains("No account is connected."))
         #expect(all.contains("The list of accounts could not be read."))
-        #expect(all.contains("The app’s messages could not be read."))
+        #expect(all.contains("Bruma’s messages could not be read."))
     }
 
     @Test func anEngineThatDoesNotAnswerIsNamed() {
@@ -268,7 +268,7 @@ struct ReportTests {
         #expect(file(input) == "Bruma has logged no messages since it started.\n")
 
         input.appLog = nil
-        #expect(file(input) == "The app’s messages could not be read.\n")
+        #expect(file(input) == "Bruma’s messages could not be read.\n")
     }
 
     @Test func aReportSaysThatLinesWereLeftOut() throws {

@@ -70,6 +70,7 @@ enum NotificationPermission { case notDetermined, allowed, refused }
     func deliver(_ notice: ShareNotice) async throws {
         let content = UNMutableNotificationContent()
         content.title = notice.title
+        content.body = notice.body ?? ""
         content.sound = .default
         if notice.browser != nil {
             content.categoryIdentifier = missingCategory
@@ -86,6 +87,7 @@ enum NotificationPermission { case notDetermined, allowed, refused }
     func deliver(_ attention: Attention) async throws {
         let content = UNMutableNotificationContent()
         content.title = attention.title
+        content.body = attention.body ?? ""
         content.sound = .default
         switch attention.action {
             case .show: content.categoryIdentifier = waitingCategory

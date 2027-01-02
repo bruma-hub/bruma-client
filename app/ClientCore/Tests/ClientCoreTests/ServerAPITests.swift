@@ -24,6 +24,21 @@ struct ServerAPITests {
         #"{"ocs":{"data":{"capabilities":{"notify_push":{"type":\#(types),"endpoints":{"websocket":"\#(endpoint)"}}}}}}"#
     }
 
+    @Test func thePictureOfTheUserIsAskedForWithTheAccountsPassword() async throws {
+        let http = StubHTTPClient([.status(201, "picture")])
+
+        #expect(try await api(http).avatar(userID: "ana ruiz") == Data("picture".utf8))
+        let request = try #require(await http.requests.first)
+        #expect(request.url?.absoluteString == "https://cloud.example.com/nextcloud/index.php/avatar/ana%20ruiz/64")
+        #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+    }
+
+    @Test func aPictureThatIsNotSmallIsNotKept() async throws {
+        let http = StubHTTPClient([.status(200, String(repeating: "x", count: 500_001))])
+
+        #expect(try await api(http).avatar(userID: "ana") == nil)
+    }
+
     @Test func theEndpointIsTakenFromTheCapabilities() async throws {
         let http = StubHTTPClient([.status(200, Self.capabilities("wss://Cloud.example.com:443/push/ws"))])
 

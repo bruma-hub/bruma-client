@@ -407,6 +407,10 @@ final class FakeServers: Sendable {
         var requests = 0
         var etag = "a"
         var storage: Storage?
+        var avatar: Data?
+        var avatarFailure: ServerError?
+        /// The passwords the picture was asked for with.
+        var avatarRequests: [String] = []
         /// The answer to checks for changes; `failure` applies to them too.
         var checkFailure: ServerError?
         /// The answer to requests for the user alone.
@@ -472,6 +476,15 @@ final class FakeServers: Sendable {
             await servers.state.withLock { $0.whileChecking }?()
             if let failure { throw failure }
             return root
+        }
+
+        func avatar(userID _: String) async throws(ServerError) -> Data? {
+            let (avatar, failure) = servers.state.withLock {
+                $0.avatarRequests.append(password)
+                return ($0.avatar, $0.avatarFailure)
+            }
+            if let failure { throw failure }
+            return avatar
         }
 
         func isWipeOrdered() async throws(ServerError) -> Bool {

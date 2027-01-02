@@ -318,7 +318,7 @@ struct ShareEdit: Equatable {
         }
         // The codes with which Foundation reports a connection that did not carry the request.
         if error.domain == NSCocoaErrorDomain, (NSXPCConnectionErrorMinimum ... NSXPCConnectionErrorMaximum).contains(error.code) {
-            return "Bruma’s sync extension did not answer."
+            return "Bruma did not answer. Try again in a moment."
         }
         return error.localizedDescription
     }

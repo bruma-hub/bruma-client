@@ -36,8 +36,9 @@ public struct Storage: Equatable, Sendable {
     public var fraction: Double? { total.map { Double(used) / Double($0) } }
 
     public var text: String {
-        let used = used.formatted(.byteCount(style: .file))
+        let style = ByteCountFormatStyle(style: .file, locale: Locale(identifier: "en_US"))
+        let used = used.formatted(style)
         guard let total else { return "\(used) used" }
-        return "\(used) of \(total.formatted(.byteCount(style: .file)))"
+        return "\(used) of \(total.formatted(style))"
     }
 }

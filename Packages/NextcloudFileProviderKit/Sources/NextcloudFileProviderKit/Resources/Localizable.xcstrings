@@ -5,7 +5,7 @@
       "comment" : "A Finder command about a file somebody else locked. The argument is the person's name.",
       "extractionState" : "manual"
     },
-    "An app has locked this file." : {
+    "An app has locked this file. Close the file in that app, then try again." : {
       "comment" : "A Finder command about a file which a program of the person has locked.",
       "extractionState" : "manual"
     },
@@ -21,8 +21,8 @@
       "comment" : "A command about locks or shares which got no answer from the server.",
       "extractionState" : "manual"
     },
-    "Someone else has locked this file." : {
-      "comment" : "A Finder command about a file somebody else locked.",
+    "This file is locked on the server. Try again later." : {
+      "comment" : "A Finder command about a locked file, if the server does not say who holds the lock.",
       "extractionState" : "manual"
     },
     "The upload could not be confirmed. To keep your edits, copy this file to a local folder that isn't synced." : {
@@ -30,7 +30,7 @@
       "extractionState" : "manual"
     },
     "ExcludedDestination.Reason" : {
-      "comment" : "Activity-view explanation when an item is moved into a folder excluded from synchronization.",
+      "comment" : "Activity-view explanation when an item is moved into a folder excluded from syncing.",
       "extractionState" : "manual"
     },
     "Allow automatic freeing up space" : {
@@ -1819,7 +1819,7 @@
       "comment" : "Result of Remove Downloaded Items.",
       "extractionState" : "manual"
     },
-    "Your server refused the request." : {
+    "Your server refused the request. Check that you are allowed to do this on the server, then try again." : {
       "comment" : "A command about locks or shares which was refused.",
       "extractionState" : "manual"
     }

@@ -15,6 +15,7 @@ struct SyncActivityList: View {
     var perform: (ActivityAction, ActivityRow) -> Void = { _, _ in }
     /// Tries what waits for room on the server.
     var retry: () -> Void = {}
+    var canRetry = true
     var openInBrowser: (ActivityRow) -> Void = { _ in }
     @State private var showsAllAttention = false
 
@@ -57,7 +58,7 @@ struct SyncActivityList: View {
                 HStack {
                     Text(section.title)
                     Spacer()
-                    if own.contains(where: \.isQuota) { Button("Retry", action: retry).controlSize(.small) }
+                    if own.contains(where: \.isQuota) { Button("Retry", action: retry).controlSize(.small).disabled(!canRetry) }
                 }
             }
         }
@@ -158,7 +159,7 @@ struct SyncStatusView<Activity: View>: View {
             Button("Check for Changes", systemImage: "arrow.clockwise", action: checkForChanges)
                 .keyboardShortcut("r")
                 .help("Check for Changes")
-                .disabled(content.isPaused)
+                .disabled(content.isPaused || !content.canCheckForChanges)
         }
     }
 }
@@ -176,7 +177,7 @@ struct LiveSyncActivity: View {
     var body: some View {
         SyncActivityList(
             rows: activity.rows, state: model.state, hasAccount: !model.sessions.isEmpty, busy: activity.busy, messages: activity.messages,
-            perform: perform, retry: { Task { await model.checkForChanges() } }, openInBrowser: openInBrowser
+            perform: perform, retry: { Task { await model.checkForChanges() } }, canRetry: model.canRetryUploads, openInBrowser: openInBrowser
         )
         .task { await activity.follow() }
     }

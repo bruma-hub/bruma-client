@@ -12,6 +12,7 @@ protocol AccountServer: Sendable {
     func rootFolder(userID: String) async throws(ServerError) -> RootFolder
     func revokePassword() async throws(ServerError)
     func isWipeOrdered() async throws(ServerError) -> Bool
+    func avatar(userID: String) async throws(ServerError) -> Data?
     func reportWipe() async throws(ServerError)
     func pushEndpoint() async throws(ServerError) -> URL?
     func sharedWithMe(userID: String) async throws(ServerError) -> [SharedItem]
@@ -114,6 +115,12 @@ struct AccountServices {
     private(set) var databaseLosses: DatabaseProblem.Losses?
     /// The latest first, as the engine last told it.
     private(set) var recentTransfers: [RecentTransfer] = []
+    /// The user's picture, only in memory, so that a removal or a wipe leaves none of it behind.
+    private(set) var avatar: Data?
+    @ObservationIgnored private var avatarAnsweredAt: Date?
+    /// A failed request is not repeated before the next start of the app.
+    @ObservationIgnored private var hasAvatarFailed = false
+    @ObservationIgnored private var isLoadingAvatar = false
     /// As the server said it last; nil before it did.
     private(set) var storage: Storage?
     /// As the engine said it last; nil while it did not say.
@@ -331,6 +338,7 @@ struct AccountServices {
     /// - Parameter release: Run once the extension has the new password, as until then it sends the former one.
     func signInAgain(as account: Account, releasingFormerPassword release: (@MainActor () async -> Void)? = nil) async {
         self.account = account
+        avatarAnsweredAt = nil
         if let release { formerPasswordReleases.append(release) }
         await start()
     }
@@ -401,6 +409,33 @@ struct AccountServices {
         // Finder is also where the user turns on a folder that has no location yet.
         guard let finder = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return }
         _ = try? await NSWorkspace.shared.openApplication(at: finder, configuration: .init())
+    }
+
+    /// Only after a check has shown that the password works and the server answers.
+    var canLoadAvatar: Bool { isStarted && !isPaused && !isSignInRequired && hasServerAnswered && serverError == nil }
+
+    /// Asks once, and again only after signing in anew or a day.
+    func loadAvatar() async {
+        let isFresh = avatarAnsweredAt.map { services.now().timeIntervalSince($0) < 86400 } ?? false
+        let isLeftAlone = throttleEnd.map { $0 > services.now() } ?? false
+        guard canLoadAvatar, !mustBePaused, !isLeftAlone, !isFresh, !hasAvatarFailed, !isLoadingAvatar else { return }
+        isLoadingAvatar = true
+        defer { isLoadingAvatar = false }
+        // A task of its own: the view that asked can go away, which must not count as a failure.
+        await Task { await requestAvatar() }.value
+    }
+
+    private func requestAvatar() async {
+        guard let password = try? await savedPassword(), canLoadAvatar, !mustBePaused else { return }
+        do throws(ServerError) {
+            let answer = try await services.server(account.server, account.loginName, password).avatar(userID: account.userID)
+            avatarAnsweredAt = services.now()
+            // A page in place of a picture is none.
+            avatar = answer.flatMap { NSImage(data: $0) == nil ? nil : $0 }
+        } catch {
+            hasAvatarFailed = true
+            if let pause = error.throttlePause { throttleEnd = services.now().addingTimeInterval(pause / .seconds(1)) }
+        }
     }
 
     /// Returns false if the item is not in the folder, also after macOS was asked to look.
@@ -562,6 +597,8 @@ struct AccountServices {
         isConnected = false
         engineStatus.connectionLost()
         keepsEverything = nil
+        // A restarted engine takes another request.
+        hasAskedMacOS = false
         forgetUncountedItems()
     }
 
@@ -808,6 +845,9 @@ struct AccountServices {
     }
 
     // MARK: - Changes on the server
+
+    /// Without this, ``checkForChanges()`` does nothing.
+    var canCheckForChanges: Bool { !isPaused && !isSignInRequired && isFolderEnabled }
 
     /// Has macOS look for changes and try the items again that wait because of an error.
     func checkForChanges() async {

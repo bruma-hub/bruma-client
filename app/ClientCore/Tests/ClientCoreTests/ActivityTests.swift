@@ -26,7 +26,7 @@ struct ActivityTests {
         #expect(one.map(\.section) == [.needsAttention, .waiting])
         #expect(one.map(\.detail) == ["1 more question is not listed here.", "1 more item is waiting than this section lists."])
         #expect(one.map { $0.buttons.map(\.action) } == [[.showNextQuestions], []])
-        #expect(rows { $0.unlistedProblems = 1500 }.map(\.detail) == ["1500 more items that are not synced are not listed here."])
+        #expect(rows { $0.unlistedProblems = 1500 }.map(\.detail) == ["1,500 more items that are not synced are not listed here."])
         let more = rows { $0.unlistedQuestions = 501; $0.unlistedWaiting = 2 }
         #expect(more.map(\.detail) == ["501 more questions are not listed here.", "2 more items are waiting than this section lists."])
     }

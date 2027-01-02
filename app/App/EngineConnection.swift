@@ -664,6 +664,9 @@ private extension EngineFacts {
             case .unconfirmedUpload: "upload not confirmed"
             case .deletedOnServer: "deleted on the server"
             case .keptBackFolder: "folder not uploaded"
+            case .lockedByOthers: "locked by someone else"
+            case .lockedByApp: "open in an app"
+            case .locked: "locked"
             @unknown default: "unknown error"
         }
     }
@@ -792,6 +795,9 @@ private extension SyncFailure {
             case .nameTaken: .nameTaken
             case .folderMissing: .missing
             case .temporary: .temporary
+            case .lockedByOthers: .lockedByOthers
+            case .lockedByApp: .lockedByApp
+            case .locked: .locked
             // From a newer engine.
             @unknown default: .temporary
         }

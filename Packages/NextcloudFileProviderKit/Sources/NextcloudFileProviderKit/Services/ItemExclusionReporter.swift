@@ -33,22 +33,22 @@ enum ItemExclusionReporter {
                     NSLocalizedString(
                         "BundleExclusion.Reason",
                         bundle: .module,
-                        value: "macOS bundles cannot be synchronized yet — they remain on this Mac only.",
-                        comment: "Activity-view explanation when a macOS bundle is refused by the file provider extension."
+                        value: "macOS packages cannot be synced yet — they remain on this Mac only.",
+                        comment: "Activity-view explanation when a macOS package is refused by the file provider extension."
                     )
                 case .symbolicLink:
                     NSLocalizedString(
                         "SymbolicLinkExclusion.Reason",
                         bundle: .module,
-                        value: "Symbolic links cannot be synchronized — they remain on this Mac only.",
+                        value: "Symbolic links cannot be synced — they remain on this Mac only.",
                         comment: "Activity-view explanation when a symbolic link is refused by the file provider extension."
                     )
                 case .excludedDestination:
                     NSLocalizedString(
                         "ExcludedDestination.Reason",
                         bundle: .module,
-                        value: "This item was moved into a destination excluded from synchronization — it remains on this Mac only.",
-                        comment: "Activity-view explanation when an item is moved into a folder excluded from synchronization."
+                        value: "This item was moved into a destination excluded from syncing — it remains on this Mac only.",
+                        comment: "Activity-view explanation when an item is moved into a folder excluded from syncing."
                     )
             }
         }

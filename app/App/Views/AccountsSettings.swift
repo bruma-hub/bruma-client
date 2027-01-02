@@ -12,6 +12,9 @@ struct AccountsContent {
         let state: SyncState
         var detail: String?
         var needsAttention = false
+        /// Nil without a picture of the user.
+        var avatar: Data?
+        var canLoadAvatar = false
         /// Nil before the server said it.
         var storage: Storage?
         var canRebuild = false
@@ -48,7 +51,7 @@ extension AccountsContent {
                 id: session.id, name: model.listName(of: session), server: session.account.serverLabel, state: state,
                 // The server is already named above the status.
                 detail: state == .signInRequired ? nil : StatusText.detail(state, progress: session.transfers, context: context),
-                needsAttention: session.needsAttention, storage: session.storage, canRebuild: session.folderState == .on && !session.isAnsweringDatabase,
+                needsAttention: session.needsAttention, avatar: session.avatar, canLoadAvatar: session.canLoadAvatar, storage: session.storage, canRebuild: session.folderState == .on && !session.isAnsweringDatabase,
                 unfinished: model.unfinishedFolders[session.id].map { RemovalPrompt.notFinished($0.change).message },
                 keepsEverything: session.folderState == .on ? session.requestedKeepsEverything ?? session.keepsEverything : nil,
                 isKeepingEverything: session.requestedKeepsEverything != nil, keepFailure: session.keepEverythingFailure,
@@ -66,6 +69,8 @@ extension AccountsContent {
 
 struct AccountsActions {
     var add: () -> Void = {}
+    var reportProblem: () -> Void = {}
+    var loadAvatar: (UUID) async -> Void = { _ in }
     var remove: (UUID) -> Void = { _ in }
     var showInFinder: (UUID) -> Void = { _ in }
     var rebuild: (UUID) -> Void = { _ in }
@@ -89,7 +94,13 @@ struct AccountsSettings: View {
                     if let account = selected { details(of: account) }
                 }
             } else if let problem = content.problem {
-                ContentUnavailableView("Accounts Not Available", systemImage: "exclamationmark.triangle", description: Text(problem))
+                ContentUnavailableView {
+                    Label("Accounts Not Available", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(problem)
+                } actions: {
+                    Button("Report a Problem…", action: actions.reportProblem)
+                }
             } else if !content.isLoaded {
                 ProgressView("Connecting…")
             } else {
@@ -153,11 +164,15 @@ struct AccountsSettings: View {
     private func details(of account: AccountsContent.Account) -> some View {
         Form {
             Section {
-                VStack(alignment: .leading) {
-                    Text(account.name).font(.headline)
-                    Text(account.server).font(.subheadline).foregroundStyle(.secondary)
+                HStack {
+                    picture(of: account)
+                    VStack(alignment: .leading) {
+                        Text(account.name).font(.headline)
+                        Text(account.server).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
+                .task(id: "\(account.id) \(account.canLoadAvatar)") { await actions.loadAvatar(account.id) }
             }
             Section {
                 if isChanging(account) {
@@ -189,6 +204,19 @@ struct AccountsSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func picture(of account: AccountsContent.Account) -> some View {
+        Group {
+            if let picture = account.avatar.flatMap(NSImage.init(data:)) {
+                Image(nsImage: picture).resizable().scaledToFill()
+            } else {
+                Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 40, height: 40)
+        .clipShape(.circle)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder private func status(of account: AccountsContent.Account) -> some View {

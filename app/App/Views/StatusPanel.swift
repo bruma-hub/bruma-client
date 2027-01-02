@@ -61,6 +61,7 @@ struct StatusPanel<Activity: View>: View {
             }
             if content.awaitsImport {
                 Button("Ask macOS Again", action: actions.askMacOSAgain).buttonStyle(.bordered)
+                    .disabled(!content.canAskMacOS)
                 if let failure = content.askMacOSFailure {
                     Text(failure).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -103,17 +104,18 @@ struct StatusPanel<Activity: View>: View {
         HStack {
             VStack(alignment: .leading) {
                 HStack {
+                    if content.accounts.count > 1 { mark(account.needsAttention) }
                     Text(account.name).font(.headline)
-                    // After the name, so that all names start at the same place.
-                    if content.accounts.count > 1, account.needsAttention {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                            .accessibilityLabel("Needs attention")
-                    }
                 }
-                Text(account.server).font(.subheadline).foregroundStyle(.secondary)
+                HStack {
+                    // The mark's space, so that the server starts where the name does.
+                    if content.accounts.count > 1 { mark(false) }
+                    Text(account.server).font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             .lineLimit(1)
             .accessibilityElement(children: .combine)
+            .help("\(account.name) — \(account.server)")
             Spacer()
             Button("Open in Finder", systemImage: "folder") { actions.showInFinder(account.id) }
                 .help("Open in Finder")
@@ -124,6 +126,14 @@ struct StatusPanel<Activity: View>: View {
                 .accessibilityLabel("Open \(account.name) on \(account.server) in Browser")
         }
         .labelStyle(.iconOnly)
+    }
+
+    /// Takes its space also where it does not show, so that all names start at the same place.
+    private func mark(_ isShown: Bool) -> some View {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            .opacity(isShown ? 1 : 0)
+            .accessibilityLabel("Needs attention")
+            .accessibilityHidden(!isShown)
     }
 
     @ViewBuilder private var menu: some View {

@@ -43,7 +43,7 @@ enum AccountError: LocalizedError, Equatable {
     }
 
     private static func revocationAdvice(server: String) -> String {
-        "The app may not be able to revoke it later. Revoke it in the security settings on \(server)."
+        "Bruma may not be able to revoke it later. Revoke it in the security settings on \(server)."
     }
 
     var errorDescription: String? {
@@ -59,9 +59,9 @@ enum AccountError: LocalizedError, Equatable {
             case .accountsNotLoaded:
                 "Accounts can’t be changed because the saved list of accounts could not be read."
             case .accountListChanged:
-                "Another copy of the app changed the list of accounts. Nothing was changed. Quit the app and open it again."
+                "Another copy of Bruma changed the list of accounts. Nothing was changed. Quit Bruma and open it again."
             case let .preservedFilesNotRecorded(location, holdsNoFiles):
-                "The account was removed. \(Self.subject(holdsNoFiles)) that were not uploaded are in “\(location.path(percentEncoded: false))”, but the app could not save this location."
+                "The account was removed. \(Self.subject(holdsNoFiles)) that were not uploaded are in “\(location.path(percentEncoded: false))”, but Bruma could not save this location."
             case let .preservedIncompletely(problem):
                 "The account was removed. \(problem)"
             case let .passwordNotRevoked(server):
@@ -80,9 +80,9 @@ enum AccountError: LocalizedError, Equatable {
             case let .folderNotRebuilt(reason):
                 reason
             case let .rebuiltButNotRecorded(location):
-                "The Finder folder was rebuilt. Files and edits that were not uploaded are in “\(location.path(percentEncoded: false))”, but the app could not save this location."
+                "The Finder folder was rebuilt. Files and edits that were not uploaded are in “\(location.path(percentEncoded: false))”, but Bruma could not save this location."
             case let .removalNotSaved(preservedFiles, holdsNoFiles):
-                "The account was removed, but the list of accounts could not be saved. The account can appear again the next time you open the app."
+                "The account was removed, but the list of accounts could not be saved. The account can appear again the next time you open Bruma."
                     + (preservedFiles.map {
                         " \(Self.subject(holdsNoFiles)) that were not uploaded are in “\($0.path(percentEncoded: false))”."
                     } ?? "")
@@ -117,7 +117,7 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         let problems = [
             hasUnreadPreservedFiles ? "The list of preserved files could not be read. Some of them can be missing here." : nil,
             unsavedPreservedFiles.isEmpty ? nil
-                : "The location of some preserved files could not be saved. Note it before you quit the app.",
+                : "The location of some preserved files could not be saved. Note it before you quit Bruma.",
         ].compactMap(\.self)
         return problems.isEmpty ? nil : problems.joined(separator: " ")
     }
@@ -328,7 +328,7 @@ enum WipeAnswer { case ordered, notOrdered, silent }
             folders = try await request.value
         } catch {
             logger.error("Could not read the folders: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
-            startupProblem = "macOS did not list the folders in Finder. No folder was changed."
+            startupProblem = "macOS did not list the folders in Finder. No folder was changed. Quit Bruma and open it again."
             return false
         }
         startupProblem = nil
@@ -1469,6 +1469,13 @@ enum WipeAnswer { case ordered, notOrdered, silent }
     }
 
     // MARK: - Checking
+
+    var canCheckForChanges: Bool { !isPaused && sessions.contains(where: \.canCheckForChanges) }
+
+    /// An account whose upload waits for room can be checked.
+    var canRetryUploads: Bool {
+        !isPaused && sessions.contains { $0.canCheckForChanges && $0.status.problems.contains(where: \.isQuota) }
+    }
 
     func checkForChanges() async {
         await withDiscardingTaskGroup { group in

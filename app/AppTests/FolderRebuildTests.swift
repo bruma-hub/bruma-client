@@ -203,6 +203,8 @@ struct FolderRebuildTests {
 
         #expect(asked == [.wipeAhead(name: "ana", server: "cloud.example.com", keepsChanges: false)])
         #expect(model.sessions.isEmpty)
+        // The wipe goes on by itself, and here to its end.
+        #expect(await eventually { world.journal.entries.contains("delete password") })
         #expect(!world.journal.entries.contains("add folder"))
     }
 

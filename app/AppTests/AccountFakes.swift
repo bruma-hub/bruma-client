@@ -849,7 +849,8 @@ final class SavedDeletionWarning: Sendable {
             store: store, preservedFiles: PreservedFilesStore(fileURL: preservedURL), accountsToRevoke: accountsToRevoke,
             passwords: passwords, folders: folders, ignoredPatterns: { ["*.tmp"] },
             server: { [servers] _, _, password in servers.server(password: password) },
-            engine: { [unowned self] domain, events in
+            // Strong: a model can still be at work when its test returns.
+            engine: { [self] domain, events in
                 let engine = FakeEngine(journal: journal)
                 engine.onActivity = { [weak events] activity in
                     let report = switch activity {

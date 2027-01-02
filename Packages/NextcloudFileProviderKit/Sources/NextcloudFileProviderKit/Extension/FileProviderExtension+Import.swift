@@ -58,6 +58,14 @@ final class ImportRequests: Sendable {
         state.withLock { _ = $0.cooling.remove(database) }
     }
 
+    /// Gives up a claim for which nothing was sent.
+    func release(_ database: String) {
+        state.withLock {
+            $0.running.remove(database)
+            $0.sent.remove(database)
+        }
+    }
+
     func importEnded(_ database: String) {
         state.withLock { _ = $0.sent.remove(database) }
     }
@@ -80,14 +88,22 @@ extension FileProviderExtension {
     ///
     /// A second request makes macOS drop what it knows a second time, and the backing store of the first can still be recorded then. So an accepted request is not repeated, by any process. Until it is accepted nothing tells that it arrived, so every process repeats it, but only once each: macOS starts another instance while it still drops what it knew.
     ///
-    func requestImportIfNeeded() {
-        guard let database = dbManager else { return }
+    @discardableResult
+    func requestImportIfNeeded(beforeClaim: (@Sendable () async -> Void)? = nil) -> Task<Void, Never>? {
+        guard let database = dbManager else { return nil }
         let settings = config
         let accepted = acceptedImportRequest(of: database, backingStore: database.recordedBackingStore)
-        Task { [weak self, itemImport, logger] in
-            while self?.isActive == true, self?.dbManager === database, database.needsImport(into: itemImport.backingStore), settings.acceptedImportRequest != accepted {
+        let isNeeded = { @Sendable [itemImport] in database.needsImport(into: itemImport.backingStore) && settings.acceptedImportRequest != accepted }
+        return Task { [weak self, itemImport, logger] in
+            while self?.isActive == true, self?.dbManager === database, isNeeded() {
+                await beforeClaim?()
                 guard itemImport.requests.claim(database.storeIdentity, isAutomatic: true) else {
                     try? await Task.sleep(for: itemImport.retryDelay)
+                    continue
+                }
+                // The user's request can have been refused since the check above, which restores what it had set.
+                guard isNeeded() else {
+                    itemImport.requests.release(database.storeIdentity)
                     continue
                 }
 
@@ -113,19 +129,34 @@ extension FileProviderExtension {
 
     /// The user asks for what did not happen. Only while items are awaited, and not while an earlier request can still be carried out, see ``ImportRequests/claim(_:isAutomatic:)``. A new process may send also what an earlier one had accepted.
     public func offerItemsAgain(completionHandler: (@Sendable ((any Error)?) -> Void)?) {
+        offerItemsAgain(beforeClaim: nil, completionHandler: completionHandler)
+    }
+
+    func offerItemsAgain(beforeClaim: (@Sendable () async -> Void)?, completionHandler: (@Sendable ((any Error)?) -> Void)?) {
         Task {
             guard let database = usableDatabase else {
                 completionHandler?(NSError(.databaseUnavailable))
                 return
             }
             let backingStore = database.recordedBackingStore
-            guard database.isAwaitingImport, itemImport.requests.claim(database.storeIdentity, isAutomatic: false) else {
+            guard database.isAwaitingImport else {
+                completionHandler?(nil)
+                return
+            }
+            await beforeClaim?()
+            guard itemImport.requests.claim(database.storeIdentity, isAutomatic: false) else {
                 completionHandler?(nil)
                 return
             }
             var previous: StoreIdentityRecord.RemoteChanges?
             do {
-                previous = try database.awaitImport()
+                previous = try database.awaitImport(onlyIfAwaited: true)
+                // The import can have ended since the check above.
+                guard previous != nil else {
+                    itemImport.requests.release(database.storeIdentity)
+                    completionHandler?(nil)
+                    return
+                }
                 FilesDatabaseManager.backingStoreLog.notice("Asking macOS to offer all items again, on the user's wish.")
                 try await itemImport.request()
                 FilesDatabaseManager.backingStoreLog.notice("macOS accepted the request.")

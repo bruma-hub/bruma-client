@@ -73,10 +73,12 @@ extension FilesDatabaseManager {
 
     /// macOS is about to be asked for all items. Its answer is another backing store, so until then no end of an import counts.
     ///
-    /// - Returns: What to restore if macOS refuses.
-    func awaitImport() throws -> StoreIdentityRecord.RemoteChanges? {
+    /// - Parameter onlyIfAwaited: Whether to do nothing unless items are awaited already.
+    /// - Returns: What to restore if macOS refuses, or `nil` if nothing was done.
+    func awaitImport(onlyIfAwaited: Bool = false) throws -> StoreIdentityRecord.RemoteChanges? {
         try database.write(durability: .full) { db in
             let previous = try StoreIdentityRecord.fetchOne(db).flatMap { StoreIdentityRecord.RemoteChanges(rawValue: $0.remoteChanges) }
+            if onlyIfAwaited, previous != .replaced, previous != .importing { return nil }
             _ = try StoreIdentityRecord.updateAll(db, Column("remoteChanges").set(to: StoreIdentityRecord.RemoteChanges.replaced.rawValue))
             return previous
         }

@@ -1065,6 +1065,55 @@ final class SessionRestorationTests: Sendable {
         })
     }
 
+    /// The request of the extension's own can find the items awaited only because of a wish, which is then refused.
+    @Test func aWishRefusedBeforeTheOwnRequestIsClaimedLeavesNothingToAsk() async throws {
+        saveSession()
+        try await run(backingStore: "first") { _, _ in }
+        try replaceDatabase()
+        try await run(backingStore: "first") { _, _ in }
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let (answers, answer) = AsyncStream<Void>.makeStream()
+        try await run(backingStore: "second", request: {
+            guard count.withLock({ $0 += 1; return $0 }) == 1 else { return }
+            _ = try await nextTestValue(from: answers)
+            throw NSFileProviderError(.noSuchItem)
+        }, use: { provider, database in
+            let wish = Task { try? await offerItemsAgain(by: provider) }
+            let isSent = try await eventually { count.withLock { $0 } == 1 }
+            #expect(isSent)
+            let isRefusedFirst = OSAllocatedUnfairLock(initialState: false)
+
+            let own = provider.requestImportIfNeeded(beforeClaim: {
+                answer.yield()
+                _ = await wish.value
+                isRefusedFirst.withLock { $0 = true }
+            })
+            await own?.value
+
+            #expect(isRefusedFirst.withLock { $0 })
+            #expect(count.withLock { $0 } == 1)
+            await finishImport(of: provider)
+            try expectImport(in: database, isAwaited: false)
+        })
+    }
+
+    @Test func aWishForItemsWhoseImportJustEndedAsksNothing() async throws {
+        saveSession()
+        try await run(backingStore: "first") { _, _ in }
+        try replaceDatabase()
+        try await run(backingStore: "first") { _, _ in }
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        try await run(backingStore: "second", request: { count.withLock { $0 += 1 } }, use: { provider, database in
+            let error: (any Error)? = await withCheckedContinuation { done in
+                provider.offerItemsAgain(beforeClaim: { await self.finishImport(of: provider) }, completionHandler: { done.resume(returning: $0) })
+            }
+
+            #expect(error == nil)
+            #expect(count.withLock { $0 } == 0)
+            try expectImport(in: database, isAwaited: false)
+        })
+    }
+
     @Test func theOwnerHasMacOSAskedAgain() async throws {
         saveSession()
         let count = OSAllocatedUnfairLock(initialState: 0)

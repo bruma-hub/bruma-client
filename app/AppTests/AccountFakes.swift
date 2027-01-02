@@ -344,6 +344,11 @@ final class FakeServers: Sendable {
         var wipeReportFailure: ServerError?
         var pushEndpoint: URL?
         var endpointRequests = 0
+        var shares: [SharedItem] = []
+        var pendingShares: Set<String> = []
+        var shareFailure: ServerError?
+        var shareSearches = 0
+        var whileSearchingShares: (@Sendable () async -> Void)?
         var reportedWipes: [String] = []
         /// The answer to a revocation.
         var revocationFailure: ServerError?
@@ -417,6 +422,20 @@ final class FakeServers: Sendable {
             }
         }
 
+        func sharedWithMe(userID _: String) async throws(ServerError) -> [SharedItem] {
+            let (shares, failure) = servers.state.withLock {
+                $0.shareSearches += 1
+                return ($0.shares, $0.shareFailure)
+            }
+            await servers.state.withLock { $0.whileSearchingShares }?()
+            if let failure { throw failure }
+            return shares
+        }
+
+        func pendingShares() async throws(ServerError) -> Set<String> {
+            servers.state.withLock { $0.pendingShares }
+        }
+
         func revokePassword() async throws(ServerError) {
             if Task.isCancelled { throw .cancelled }
             await servers.state.withLock { $0.beforeRevoking }?()
@@ -473,6 +492,64 @@ final class FakePush: Sendable {
 
     func send(_ change: SystemSleep) {
         for continuation in state.withLock({ $0.sleeps }) { continuation.yield(change) }
+    }
+}
+
+/// macOS as far as notifications and showing an item go.
+@MainActor final class FakeNotifier: ShareNotifying {
+    var result = AnnounceResult.told
+    var whileAnnouncing: (@Sendable () async -> Void)?
+    var whileAsking: (@Sendable () async -> Void)?
+    private(set) var permissionRequests = 0
+    /// Counted as the caller goes on, without a suspension in between.
+    private(set) var answeredRequests = 0
+    private(set) var announced: [ShareNotice] = []
+    private(set) var withdrawn: [UUID] = []
+    private(set) var revealed: [String] = []
+    private(set) var notThere: [(name: String, browser: URL?)] = []
+
+    var titles: [String] { announced.map(\.title) }
+
+    func requestPermission() async {
+        permissionRequests += 1
+        await whileAsking?()
+        answeredRequests += 1
+    }
+
+    func announce(_ notice: ShareNotice) async -> AnnounceResult {
+        await whileAnnouncing?()
+        if result == .told { announced.append(notice) }
+        return result
+    }
+
+    func withdraw(account: UUID) async { withdrawn.append(account) }
+    func reveal(itemAt path: String, in _: URL) { revealed.append(path) }
+    func sayNotThereYet(name: String, account _: UUID, browser: URL?) async { notThere.append((name, browser)) }
+}
+
+/// The permission and the delivery of notifications.
+@MainActor final class FakeNotificationSystem: NotificationSystem {
+    var state = NotificationPermission.notDetermined
+    /// What the person answers; nil to leave the question open.
+    var answer: NotificationPermission? = .allowed
+    var rejectsRequest = false
+    var whileAsking: (@Sendable () async -> Void)?
+    private(set) var requests = 0
+    private(set) var delivered: [String] = []
+    private(set) var notices: [ShareNotice] = []
+
+    func permission() async -> NotificationPermission { state }
+
+    func requestPermission() async throws {
+        requests += 1
+        await whileAsking?()
+        if rejectsRequest { throw Refused() }
+        if let answer { state = answer }
+    }
+
+    func deliver(_ notice: ShareNotice) async throws {
+        delivered.append(notice.identifier)
+        notices.append(notice)
     }
 }
 
@@ -867,6 +944,10 @@ final class SavedDeletionWarning: Sendable {
     let wipeClock = FakeClock()
     let questionClock = FakeClock()
     let pushClock = FakeClock()
+    let shareClock = FakeClock()
+    let lookClock = FakeClock()
+    let notifier = FakeNotifier()
+    var seenShares: SeenShares { SeenShares(fileURL: directory.appending(path: "SeenShares.json")) }
     let push = FakePush()
     let savedKeepsChanges = SavedKeepsChanges()
     var keepsChangesOnWipe: Bool {
@@ -930,7 +1011,10 @@ final class SavedDeletionWarning: Sendable {
             sleepBeforeGivingUpOnRemovalQuestion: { [questionClock] in await questionClock.sleep($0) },
             openPushSocket: { [push] _ throws(ServerError) in push.open() },
             systemSleep: { [push] in push.systemSleep() },
-            sleepForPush: { [pushClock] in await pushClock.sleep($0) }, pushJitter: { 1 }
+            sleepForPush: { [pushClock] in await pushClock.sleep($0) }, pushJitter: { 1 },
+            seenShares: seenShares, notifier: notifier,
+            sleepBetweenShareSearches: { [shareClock] in await shareClock.sleep($0) },
+            sleepBeforeLookingAgain: { [lookClock] in await lookClock.sleep($0) }
         )
     }
 

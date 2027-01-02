@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bruma project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import ClientCore
+@testable import ClientCore
 import Foundation
 import Synchronization
 import Testing
@@ -60,6 +60,24 @@ struct SharesTests {
         try seen.forget(account)
 
         #expect(try seen.news(of: [share("1")], for: account) == [])
+    }
+
+    @Test func aStoppedWatcherEndsItsWaitAndChecksNoMore() async {
+        let sleeps = Sleeps()
+        let checks = Mutex(0)
+        let watcher = ShareWatcher(
+            check: { checks.withLock { $0 += 1 } }, sleep: { await sleeps.sleep($0) }
+        )
+        await watcher.changed()
+        #expect(await eventually { sleeps.isWaiting(for: .seconds(60)) })
+        await watcher.changed()
+
+        await watcher.stop()
+        #expect(await eventually { !sleeps.isWaiting(for: .seconds(60)) })
+        await watcher.changed()
+
+        #expect(await eventually { await watcher.isIdle })
+        #expect(checks.withLock { $0 } == 1)
     }
 
     @Test func manyChangesBecomeOneLaterCheck() async {

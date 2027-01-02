@@ -148,6 +148,22 @@ struct ChangeMonitorTests {
         await sleeps.release(.seconds(5))
     }
 
+    @Test func aLimitMetByAnotherRequestHoldsTheChecksBack() async {
+        let sleeps = Sleeps()
+        let monitor = world.monitor { await sleeps.sleep($0) }
+        let runner = Task { await monitor.run() }
+        defer { runner.cancel() }
+        #expect(await eventually { sleeps.isWaiting(for: .seconds(30)) })
+
+        await monitor.serverLimits(.throttled(retryAfter: .seconds(600)))
+
+        #expect(await eventually { sleeps.isWaiting(for: .seconds(600)) && !sleeps.isWaiting(for: .seconds(30)) })
+        #expect(world.reports.last == .throttled(retryAfter: .seconds(600)))
+        await monitor.poke()
+        #expect(await eventually { sleeps.isWaiting(for: .seconds(5)) })
+        #expect(world.fetches == 1)
+    }
+
     @Test(arguments: [
         (ServerError.throttled(retryAfter: .seconds(3600)), Duration.seconds(3600)), (.unauthorized, .seconds(900)),
     ])

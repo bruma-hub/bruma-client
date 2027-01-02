@@ -43,6 +43,11 @@ struct GeneralSettings: View {
             } footer: {
                 Text(shown.explanation)
             }
+            Section {
+                LabeledContent("Notifications") {
+                    Button("Notification Settings…") { SystemSettings.openNotifications() }
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(width: 460)

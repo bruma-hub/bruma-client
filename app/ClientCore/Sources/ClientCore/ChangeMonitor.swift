@@ -92,6 +92,15 @@ public actor ChangeMonitor {
         }
     }
 
+    /// Another request was told to wait, and no check is made before that time is over either.
+    public func serverLimits(_ error: ServerError) async {
+        guard let pause = error.throttlePause else { return }
+        throttlePause = pause
+        isPauseDue = true
+        nap?.cancel()
+        await report(error, false)
+    }
+
     // One at a time, so that an older answer never replaces a newer one.
     private func checkInTurn(_ cause: Cause) async {
         let previous = lastCheck

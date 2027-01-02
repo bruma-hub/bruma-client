@@ -14,6 +14,8 @@ protocol AccountServer: Sendable {
     func isWipeOrdered() async throws(ServerError) -> Bool
     func reportWipe() async throws(ServerError)
     func pushEndpoint() async throws(ServerError) -> URL?
+    func sharedWithMe(userID: String) async throws(ServerError) -> [SharedItem]
+    func pendingShares() async throws(ServerError) -> Set<String>
 }
 
 extension ServerAPI: AccountServer {}
@@ -44,6 +46,12 @@ struct AccountServices {
     let systemSleep: @MainActor () -> AsyncStream<SystemSleep>
     var sleepForPush: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0, tolerance: $0 / 10) }
     var pushJitter: @Sendable () -> Double = { .random(in: 0.5 ... 1.5) }
+
+    let seenShares: SeenShares
+    let notifier: any ShareNotifying
+    var sleepBetweenShareSearches: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// While macOS reads the folder of an item that is to be shown.
+    var sleepBeforeLookingAgain: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     // Off the main actor: the Keychain can wait for the user to unlock it.
     @concurrent static func offMainActor<Value: Sendable>(
@@ -115,6 +123,8 @@ struct AccountServices {
     /// Nil while macOS has not listed the waiting items.
     private var isPendingListComplete: Bool?
 
+    private static let mostSeparateShareNotices = 3
+    private static let looksForItem = 5
     private static let checkInterval = Duration.seconds(15)
     private static let slowInterval = Duration.seconds(60)
     private static let failuresBeforeSlowing = 3
@@ -143,6 +153,14 @@ struct AccountServices {
     @ObservationIgnored private(set) var monitoring: Task<Void, Never>?
     @ObservationIgnored private var pushListener: PushListener?
     @ObservationIgnored private var listening: Task<Void, Never>?
+    @ObservationIgnored private var shareWatcher: ShareWatcher?
+    /// The ETag the last check read, and the one the last search for new shares followed; nil to search again.
+    @ObservationIgnored private var rootETagRead: String?
+    @ObservationIgnored private var rootETagSearched: String?
+    /// Handed to macOS in this run, so that a second search does not hand them over while the first still does.
+    @ObservationIgnored private var announcedShares: Set<String> = []
+    /// The account is being removed: nothing about its shares is saved or shown from now on.
+    @ObservationIgnored private var areShareNoticesEnded = false
     /// The engine reported a failure since the last scheduled check.
     @ObservationIgnored private var hasNewFailure = false
     // Changes whenever monitoring starts or stops, so that late answers are recognized.
@@ -327,6 +345,23 @@ struct AccountServices {
         // Finder is also where the user turns on a folder that has no location yet.
         guard let finder = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") else { return }
         _ = try? await NSWorkspace.shared.openApplication(at: finder, configuration: .init())
+    }
+
+    /// Returns false if the item is not in the folder, also after macOS was asked to look.
+    func showInFinder(itemAt path: String) async -> Bool {
+        guard let folder, isFolderEnabled else { return false }
+        var hasAskedToLook = false
+        for look in 1 ... Self.looksForItem {
+            let state = (try? await services.folders.states(ofItemsAt: [path], in: folder))?[path]
+            if state == .synced || state == .excluded, let root = await location() {
+                services.notifier.reveal(itemAt: path, in: root)
+                return true
+            }
+            // A share can be newer than what macOS has read. In a launch by the click the engine connects only now.
+            if !hasAskedToLook, isConnected { hasAskedToLook = await engine?.signalChanges() ?? false }
+            if look < Self.looksForItem { await services.sleepBeforeLookingAgain(.seconds(1)) }
+        }
+        return false
     }
 
     func openInBrowser() {
@@ -546,6 +581,7 @@ struct AccountServices {
     private func requireSignIn() {
         isSignInRequired = true
         stopListening()
+        stopSearchingShares()
         work?.cancel()
         connectionLost()
         pendingActions.stop()
@@ -678,6 +714,7 @@ struct AccountServices {
 
     private func stopMonitoring() {
         stopListening()
+        stopSearchingShares()
         monitoringRun += 1
         monitoring?.cancel()
         monitoring = nil
@@ -702,7 +739,10 @@ struct AccountServices {
         guard run == monitoringRun else { throw .cancelled }
         guard let password else { throw .unauthorized }
         let root = try await services.server(account.server, account.loginName, password).rootFolder(userID: account.userID)
-        if run == monitoringRun, let storage = root.storage { self.storage = storage }
+        if run == monitoringRun {
+            if let storage = root.storage { self.storage = storage }
+            rootETagRead = root.etag
+        }
         return root.etag
     }
 
@@ -749,6 +789,12 @@ struct AccountServices {
         // Only now, so that no password goes to push before a check has shown that it works.
         if listening == nil { startListening(in: run) }
         await pushListener?.serverAccepted()
+        guard run == monitoringRun else { return }
+        if shareWatcher == nil { shareWatcher = makeShareWatcher(in: run) }
+        if rootETagRead != rootETagSearched {
+            rootETagSearched = rootETagRead
+            await shareWatcher?.changed()
+        }
         if isConnected { await readFailures() }
         guard run == monitoringRun, let folder else { return }
 
@@ -799,7 +845,7 @@ struct AccountServices {
     }
 
     /// The password, if it may be sent.
-    private func passwordForPush(in run: Int) async -> String? {
+    private func passwordToSend(in run: Int) async -> String? {
         guard run == monitoringRun, !isSignInRequired else { return nil }
         let password = try? await savedPassword()
         guard run == monitoringRun, !isSignInRequired else { return nil }
@@ -807,18 +853,20 @@ struct AccountServices {
     }
 
     private func pushEndpoint(in run: Int) async throws(ServerError) -> URL? {
-        guard let password = await passwordForPush(in: run) else { throw .cancelled }
+        guard let password = await passwordToSend(in: run) else { throw .cancelled }
         return try await services.server(account.server, account.loginName, password).pushEndpoint()
     }
 
     private func pushCredentials(in run: Int) async -> (login: String, password: String)? {
-        guard let password = await passwordForPush(in: run) else { return nil }
+        guard let password = await passwordToSend(in: run) else { return nil }
         return (account.loginName, password)
     }
 
     private func lookForPushedChanges(in run: Int) async {
         guard run == monitoringRun else { return }
         await monitor?.poke()
+        // A share that waits to be accepted changes no folder.
+        await shareWatcher?.changed()
     }
 
     /// Whether a scheduled check has to ask the server. Not while push is connected and nothing waits.
@@ -839,6 +887,89 @@ struct AccountServices {
             case .didWake:
                 await pushListener?.restart()
                 await lookForPushedChanges(in: run)
+        }
+    }
+
+    // MARK: - New shares
+
+    private func makeShareWatcher(in run: Int) -> ShareWatcher {
+        ShareWatcher(check: { [weak self] in await self?.searchShares(in: run) }, sleep: services.sleepBetweenShareSearches)
+    }
+
+    /// Everything that ends the searches comes here, as everything that ends push comes to `stopListening`.
+    private func stopSearchingShares() {
+        if let shareWatcher { Task { await shareWatcher.stop() } }
+        shareWatcher = nil
+        rootETagSearched = nil
+    }
+
+    func endShareNotices() {
+        areShareNoticesEnded = true
+    }
+
+    private func maySearchShares(in run: Int) -> Bool {
+        run == monitoringRun && !isSignInRequired && !areShareNoticesEnded
+    }
+
+    private func searchShares(in run: Int) async {
+        guard maySearchShares(in: run) else { return }
+        // Not while the server limits attempts or does not answer: the next check that it answers searches.
+        guard serverError == nil else {
+            rootETagSearched = nil
+            return
+        }
+        guard let password = await passwordToSend(in: run) else { return }
+        let server = services.server(account.server, account.loginName, password)
+        do {
+            let listed = try await server.sharedWithMe(userID: account.userID)
+            // Also so that the list of a removed account is not saved again.
+            guard maySearchShares(in: run) else { return }
+            var news = try services.seenShares.news(of: listed, for: id).filter { !announcedShares.contains($0.id) }
+            guard !news.isEmpty else { return }
+            // There is nothing to show before a share is accepted; it stays unrecorded until then.
+            let pending = try await server.pendingShares()
+            guard maySearchShares(in: run) else { return }
+            news.removeAll { pending.contains($0.id) }
+            await announce(news, in: run)
+        } catch let error as ServerError {
+            guard run == monitoringRun else { return }
+            // After another answer the next change on the server is soon enough.
+            if error == .unreachable || error == .unavailable || error == .cancelled || error.throttlePause != nil {
+                rootETagSearched = nil
+            }
+            await monitor?.serverLimits(error)
+        } catch {
+            logger.error("Could not keep the list of shares: \(error.logCode, privacy: .public)")
+        }
+    }
+
+    private func announce(_ shares: [SharedItem], in run: Int) async {
+        let notices = shares.count > Self.mostSeparateShareNotices
+            ? [ShareNotice(summarizing: shares, account: id)]
+            : shares.map { ShareNotice($0, account: id) }
+        for notice in notices {
+            // The question can stay open for long, and the account be gone by the answer: no names are shown then.
+            await services.notifier.requestPermission()
+            guard maySearchShares(in: run) else { return }
+            announcedShares.formUnion(notice.shareIDs)
+            let result = await services.notifier.announce(notice)
+            guard result == .told else {
+                announcedShares.subtract(notice.shareIDs)
+                // An open question is not a reason to search again and again: the next change does.
+                if result == .failed, run == monitoringRun { rootETagSearched = nil }
+                continue
+            }
+            // The account can have been removed while macOS took it.
+            guard !areShareNoticesEnded else {
+                await services.notifier.withdraw(account: id)
+                return
+            }
+            // Also if the session stopped meanwhile, as macOS has the notification.
+            do {
+                try services.seenShares.record(notice.shareIDs, for: id)
+            } catch {
+                logger.error("Could not keep the list of shares: \(error.logCode, privacy: .public)")
+            }
         }
     }
 

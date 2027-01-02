@@ -188,6 +188,7 @@ targets:
       - App/PendingActionsController.swift
       - App/PushSocket.swift
       - App/ReportModel.swift
+      - App/ShareNotifier.swift
       - App/SystemSleep.swift
     dependencies:
       - package: ClientCore

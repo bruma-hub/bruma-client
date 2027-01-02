@@ -154,6 +154,10 @@ struct AddAccountWindow: View {
         .navigationTitle(StatusText.addAccountTitle(isSigningIn: request.signingIn != nil))
         .onAppear { prepare() }
         .onChange(of: request.number) { prepare() }
+        // The person has just set up what notifications are about.
+        .onChange(of: step) {
+            if step == .finished, request.signingIn == nil { Task { await model.requestNotificationPermission() } }
+        }
         .onDisappear {
             registerAtLogin()
             flow.cancel()

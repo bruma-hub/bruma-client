@@ -8,6 +8,7 @@ public actor ShareWatcher {
     private let check: @Sendable () async -> Void
     private let sleep: @Sendable (Duration) async -> Void
     private var isDue = false
+    private var isStopped = false
     private var checks: Task<Void, Never>?
 
     public init(
@@ -18,12 +19,20 @@ public actor ShareWatcher {
         self.sleep = sleep
     }
 
+    var isIdle: Bool { checks == nil }
+
+    /// Ends the checks for good.
+    public func stop() {
+        isStopped = true
+        checks?.cancel()
+    }
+
     /// Checks at once, or after the minute since the last check, once for all calls until then.
     public func changed() {
         isDue = true
-        guard checks == nil else { return }
+        guard checks == nil, !isStopped else { return }
         checks = Task {
-            while isDue {
+            while isDue, !Task.isCancelled {
                 isDue = false
                 await check()
                 await sleep(Self.interval)

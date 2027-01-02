@@ -197,6 +197,11 @@ enum SystemSettings {
         guard let settings = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") else { return }
         NSWorkspace.shared.open(settings)
     }
+
+    @MainActor static func openNotifications() {
+        guard let settings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else { return }
+        NSWorkspace.shared.open(settings)
+    }
 }
 
 private struct LiveSyncStatus: View {
@@ -224,6 +229,7 @@ private struct LiveSyncStatus: View {
         open: { NSWorkspace.shared.open($0) }
     )
     private var lock: InstanceLock?
+    private var shareResponses: ShareResponses?
 
     func applicationDidFinishLaunching(_: Notification) {
         do {
@@ -240,6 +246,8 @@ private struct LiveSyncStatus: View {
             Logger(subsystem: Bundle.main.bundleIdentifier ?? "", category: "ClientApp")
                 .error("Could not lock the account list: \(error.logCode, privacy: .public), \(error.localizedDescription, privacy: .private)")
         }
+        // Before launching ends, so that a click on a notification that started the app arrives.
+        shareResponses = ShareResponses { [model] target in await model.show(target) }
         #if DEBUG
             DebugRequests.answer(with: model)
         #endif
@@ -297,7 +305,9 @@ extension AccountServices {
             openPushSocket: { url throws(ServerError) in
                 URLSessionPushSocket(url: url, userAgent: userAgent)
             },
-            systemSleep: { SystemSleep.changes() }
+            systemSleep: { SystemSleep.changes() },
+            seenShares: SeenShares(fileURL: .applicationSupportDirectory.appending(path: "SeenShares.json")),
+            notifier: SystemShareNotifier()
         )
     }
 }

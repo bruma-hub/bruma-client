@@ -326,6 +326,8 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         for account in plan.add {
             if await isLeftover(account) {
                 logger.notice("Dropping account \(account.id.uuidString, privacy: .private): it was removed or never added")
+                forgetShares(of: account.id)
+                await services.notifier.withdraw(account: account.id)
                 do {
                     try forget(account.id)
                 } catch {
@@ -545,6 +547,8 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         // Before the account is forgotten, so that a launch after an interruption knows its password.
         accountsToRevoke.append(account)
         let isRevocationSaved = saveAccountsToRevoke()
+        session.endShareNotices()
+        forgetShares(of: session.id)
         do {
             try forget(session.id)
         } catch {
@@ -556,6 +560,7 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         sessions.removeAll { $0 === session }
         // Before the server is asked for anything, because the folder's database holds names of files.
         deleteSupportFiles(of: account.id)
+        await services.notifier.withdraw(account: account.id)
 
         if await !revokePassword(ofRemoved: account) {
             followRevocations(startingAfter: Self.firstRevocationPause)
@@ -728,6 +733,7 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         unsavedOrders.remove(account.id)
         dismissIfListed(account.id)
         session.releaseFormerPasswords()
+        session.endShareNotices()
         session.stop()
         sessions.removeAll { $0 === session }
         // It stays in the saved list until the wipe ends.
@@ -768,6 +774,10 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         guard var wipe = wipes.first(where: { $0.account.id == id }) else { return true }
         let account = wipe.account
         if !wipe.isWiped {
+            // First, so that the names in notifications go also while the folder cannot be removed yet.
+            forgetShares(of: id)
+            // Not waited for: nothing may hold up the wipe.
+            Task { [notifier = services.notifier] in await notifier.withdraw(account: id) }
             do {
                 if let folder = try await services.folders.folders()[id] {
                     // The extension goes with its folder, so its password is deleted first. It may not run for a
@@ -1004,6 +1014,35 @@ enum WipeAnswer { case ordered, notOrdered, silent }
         // Kept even if saving fails, so that the next save does not bring the account back.
         accounts?.removeAll { $0.id == id }
         if let accounts { try save(accounts) }
+    }
+
+    // MARK: - New shares
+
+    func requestNotificationPermission() async {
+        await services.notifier.requestPermission()
+    }
+
+    /// "Show" on a notification, also one that started the app.
+    func show(_ target: ShareTarget) async {
+        await start()
+        let session = sessions.first { $0.id == target.account }
+        guard let path = target.path else {
+            await session?.showInFinder()
+            return
+        }
+        if await session?.showInFinder(itemAt: path) == true { return }
+        await services.notifier.sayNotThereYet(
+            name: String(path.split(separator: "/").last ?? ""), account: target.account,
+            browser: session.flatMap { Self.address(ofFile: target.fileID, on: $0.account) }
+        )
+    }
+
+    private func forgetShares(of id: Account.ID) {
+        do {
+            try services.seenShares.forget(id)
+        } catch {
+            logger.error("Could not forget the shares of an account: \(error.logCode, privacy: .public)")
+        }
     }
 
     // MARK: - Checking

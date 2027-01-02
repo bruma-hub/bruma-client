@@ -101,6 +101,23 @@ public struct ServerAPI: Sendable {
         return answer.ocs.data.compactMap(\.item).filter { $0.ownerID != userID }
     }
 
+    /// The identifiers of the shares the user has not accepted yet.
+    public func pendingShares() async throws(ServerError) -> Set<String> {
+        let url = server.appending(path: "ocs/v2.php/apps/files_sharing/api/v1/shares/pending")
+            .appending(queryItems: [URLQueryItem(name: "format", value: "json")])
+        let body: Data, status: Int
+        do {
+            (body, status) = try await http.successfulResponse(to: request("GET", url))
+        } catch {
+            if error == .unexpectedResponse(404) { return [] }
+            throw error
+        }
+        guard let answer = try? JSONDecoder().decode(SharesResponse.self, from: body) else {
+            throw .unexpectedResponse(status)
+        }
+        return Set(answer.ocs.data.compactMap(\.id))
+    }
+
     public func revokePassword() async throws(ServerError) {
         let url = server.appending(path: "ocs/v2.php/core/apppassword")
         _ = try await http.successfulResponse(to: request("DELETE", url))
@@ -199,11 +216,13 @@ public struct ServerAPI: Sendable {
                 case file = "file_source"
             }
 
+            let id: String?
             let item: SharedItem?
 
             init(from decoder: any Decoder) throws {
-                guard let values = try? decoder.container(keyedBy: CodingKeys.self),
-                      let id = try? values.decode(Identifier.self, forKey: .id).text,
+                let values = try? decoder.container(keyedBy: CodingKeys.self)
+                id = try? values?.decode(Identifier.self, forKey: .id).text
+                guard let values, let id,
                       let owner = try? values.decode(String.self, forKey: .owner),
                       let path = try? values.decode(String.self, forKey: .path)
                 else {

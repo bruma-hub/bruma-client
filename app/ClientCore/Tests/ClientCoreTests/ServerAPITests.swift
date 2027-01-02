@@ -104,6 +104,21 @@ struct ServerAPITests {
         await #expect(throws: ServerError.unexpectedResponse(200)) { try await api(http).sharedWithMe(userID: "ana") }
     }
 
+    @Test func theSharesNotAcceptedYetAreRead() async throws {
+        let http = StubHTTPClient([.status(200, Self.shares([#"{"id":"7"}"#, #"{"id":8}"#, #"{"uid_owner":"bo"}"#]))])
+
+        #expect(try await api(http).pendingShares() == ["7", "8"])
+        #expect(await http.requests.first?.url?.absoluteString
+            == "https://cloud.example.com/nextcloud/ocs/v2.php/apps/files_sharing/api/v1/shares/pending?format=json")
+    }
+
+    @Test func aServerWithoutAListOfPendingSharesHasNone() async throws {
+        let http = StubHTTPClient([.status(404, #"{"ocs":{"meta":{"statuscode":998}}}"#)])
+
+        #expect(try await api(http).pendingShares() == [])
+        #expect(await http.requests.count == 1)
+    }
+
     @Test func readsTheCurrentUser() async throws {
         let http = StubHTTPClient([.status(200, Self.user)])
 

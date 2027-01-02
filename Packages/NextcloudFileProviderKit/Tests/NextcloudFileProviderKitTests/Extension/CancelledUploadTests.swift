@@ -850,6 +850,152 @@ extension BlockSyncTests {
             #expect(fixture.manager.itemMetadata(ocId: created.ocId) != nil)
         }
 
+        // MARK: - An answer macOS lost
+
+        /// macOS offers the creation again, and the extension can have been replaced meanwhile.
+        @Test(arguments: [false, true], [false, true])
+        func aNewFileOfferedAgainAfterItSucceededIsTheSameItem(isChunked: Bool, restarts: Bool) async throws {
+            var fixture = try await UnknownItemFixture.withReport(chunkSize: isChunked ? 10 : nil)
+            defer { fixture.finish() }
+            let change = isChunked ? Change.newFile.with { $0.contents = large } : .newFile
+            let first = try await fixture.offer(change)
+            try #require(first.error == nil)
+            // No sweep takes it: a new process can sweep before macOS repeats the creation.
+            #expect(fixture.manager.pendingCreateUploadAttemptIdentifiers().isEmpty)
+            if restarts { fixture = try fixture.restarted() }
+            fixture.server.forgetRequests()
+
+            let again = try await fixture.offer(change)
+
+            #expect(again.error == nil)
+            #expect(again.item == first.item)
+            #expect(again.name == "New.txt")
+            #expect(fixture.writes.isEmpty)
+            #expect(fixture.server.files(in: "Folder").keys.sorted() == ["New.txt", "Report.txt"])
+        }
+
+        @Test func aFileListedWithoutAChecksumIsRecognizedByItsVersion() async throws {
+            let fixture = try await UnknownItemFixture.withReport()
+            defer { fixture.finish() }
+            let first = try await fixture.offer(.newFile)
+            try #require(first.error == nil)
+            fixture.server["Folder/New.txt"]?.checksum = nil
+            fixture.server.forgetRequests()
+
+            let again = try await fixture.offer(.newFile)
+
+            #expect(again.error == nil)
+            #expect(again.item == first.item)
+            #expect(fixture.writes.isEmpty)
+        }
+
+        fileprivate enum SinceThen: CaseIterable { case otherSize, writtenAgain, anotherFile }
+
+        /// A checksum the server did not update must not pass somebody else's version off as the one sent.
+        @Test(arguments: SinceThen.allCases)
+        fileprivate func aNewFileChangedSinceItWasSentIsNotTakenForDone(since: SinceThen) async throws {
+            let fixture = try await UnknownItemFixture.withReport()
+            defer { fixture.finish() }
+            try #require(try await fixture.offer(.newFile).error == nil)
+            var there = try #require(fixture.server["Folder/New.txt"])
+            switch since {
+                case .otherSize: there.contents = Data("something longer".utf8)
+                case .writtenAgain: there.etag = "theirs"
+                case .anotherFile: there.number = 77
+            }
+            fixture.server["Folder/New.txt"] = there
+            fixture.server.forgetRequests()
+
+            let again = try await fixture.offer(.newFile)
+
+            #expect((again.error as? NSFileProviderError)?.code == .filenameCollision)
+            #expect(fixture.writes.isEmpty)
+            #expect(fixture.server["Folder/New.txt"]?.contents == there.contents)
+        }
+
+        /// Saved again before macOS offered it again: both versions are kept.
+        @Test(arguments: [Data("edited hero".utf8), Data("edited once more".utf8)])
+        func otherContentsOfferedAfterItSucceededAreNotTakenForDone(newer: Data) async throws {
+            let fixture = try await UnknownItemFixture.withReport()
+            defer { fixture.finish() }
+            let first = Change.newFile
+            try #require(try await fixture.offer(first).error == nil)
+            fixture.server.forgetRequests()
+
+            let again = try await fixture.offer(first.with { $0.contents = newer })
+
+            #expect((again.error as? NSFileProviderError)?.code == .filenameCollision)
+            #expect(fixture.writes.isEmpty)
+            #expect(fixture.server["Folder/New.txt"]?.contents == first.contents)
+        }
+
+        fileprivate enum LocalWork: CaseIterable { case edit, deletion, rename, runningChange }
+
+        /// macOS can be told of the server's item before it offers the creation again, and something is done to that one.
+        @Test(arguments: LocalWork.allCases)
+        fileprivate func anItemWithLocalWorkIsNotTakenOver(work: LocalWork) async throws {
+            let fixture = try await UnknownItemFixture.withReport()
+            defer { fixture.finish() }
+            let identifier = try #require(try await fixture.offer(.newFile).item)
+            let version = try #require(fixture.server["Folder/New.txt"]?.etag)
+            let listed = Change(id: identifier, name: "New.txt", version: version)
+            fixture.server.answer { _ in .offline }
+            switch work {
+                case .edit: try #require(try await fixture.offer(listed).error != nil)
+                case .deletion:
+                    try #require(await fixture.delete(identifier, baseVersion: Data(version.utf8)) != nil)
+                    try #require(try fixture.count("SELECT count(*) FROM openFailure") == 1)
+                case .rename:
+                    try #require(try await fixture.offer(listed.with { ($0.name, $0.contents, $0.fields) = ("Renamed.txt", nil, .filename) }).error != nil)
+                    try #require(try fixture.count("SELECT count(*) FROM openFailure") == 1)
+                case .runningChange: try #require(fixture.manager.transfers.beginItemModification(ocId: identifier))
+            }
+            defer { fixture.manager.transfers.endItemModification(ocId: identifier) }
+            fixture.server.answer(with: nil)
+            fixture.server.forgetRequests()
+
+            let again = try await fixture.offer(.newFile)
+
+            #expect((again.error as? NSFileProviderError)?.code == .filenameCollision)
+            #expect(fixture.writes.isEmpty)
+        }
+
+        /// The server answered the first attempt, so nothing of it is still on its way.
+        @Test func cancelingARepeatedOfferWithOtherContentsEndsAtTheNextLook() async throws {
+            let fixture = try await UnknownItemFixture.withReport()
+            defer { fixture.finish() }
+            try #require(try await fixture.offer(.newFile).error == nil)
+            let newer = Change.newFile.editedAgain
+            fixture.server.answer { _ in .offline }
+            try #require(try await fixture.offer(newer).error != nil)
+            _ = await fixture.cancel(newer.id)
+            fixture.server.answer(with: nil)
+            fixture.server.forgetRequests()
+
+            let answer = try await fixture.offer(newer)
+
+            #expect(isHeld(answer.error))
+            #expect(fixture.writes.isEmpty)
+            try await fixture.expectOnlyHere(["New.txt"])
+        }
+
+        @Test func aRefusedOfferUnderAnotherNameLeavesTheSuccessKnown() async throws {
+            let fixture = try await UnknownItemFixture.withReport()
+            defer { fixture.finish() }
+            let first = try await fixture.offer(.newFile)
+            try #require(first.error == nil)
+            fixture.server.answer { $0.method == "PUT" ? .init(status: 403) : nil }
+            try #require(try await fixture.offer(Change.newFile.with { $0.name = "Renamed.txt" }).error != nil)
+            fixture.server.answer(with: nil)
+            fixture.server.forgetRequests()
+
+            let again = try await fixture.offer(.newFile)
+
+            #expect(again.error == nil)
+            #expect(again.item == first.item)
+            #expect(fixture.writes.isEmpty)
+        }
+
         // MARK: - A silent server
 
         /// The call cannot end while it looks for the destination, sends the contents or puts the chunks together.

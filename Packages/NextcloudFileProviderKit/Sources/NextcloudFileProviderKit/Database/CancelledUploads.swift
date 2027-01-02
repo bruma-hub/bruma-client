@@ -182,6 +182,8 @@ extension FilesDatabaseManager {
     func mayStillArrive(_ identifier: String) throws -> Bool {
         try database.reading { db in
             guard let mark = try PendingDecisionRecord.fetchOne(db, key: identifier), try mayHaveArrived(identifier, in: db) else { return false }
+            // The server answered that attempt.
+            guard try earlierCreation(of: identifier, in: db)?.isFinished != true else { return false }
             return CancelledUploadRules.mayStillArrive(sentBefore: mark.date)
         }
     }
@@ -397,10 +399,14 @@ extension FilesDatabaseManager {
         // What the earlier attempt left belongs to the other identifier, and without it nobody would look.
         let earlier = try earlierCreation(of: mark.itemIdentifier, in: db)
         try earlier?.delete(db)
-        try PendingCreateUploadRecord(
+        var moved = PendingCreateUploadRecord(
             account: account.ncKitAccount, itemIdentifier: identifier, remotePath: account.davFilesUrl + "/" + path,
             checksum: earlier?.checksum ?? checksum, baseOcId: earlier?.baseOcId, baseEtag: earlier?.baseEtag
-        ).insert(db, onConflict: .replace)
+        )
+        if earlier?.isFinished == true {
+            moved.attemptIdentifier = PendingCreateUploadRecord.finishedPrefix + moved.attemptIdentifier
+        }
+        try moved.insert(db, onConflict: .replace)
     }
 
     /// macOS offered everything it has.

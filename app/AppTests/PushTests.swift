@@ -54,6 +54,9 @@ struct PushTests {
 
     @Test func withPushAndNothingWaitingTheServerIsNotAskedEveryTick() async throws {
         try await startWithPush()
+        // The events of these tests reach nobody, and without the engine's word the account stays "connecting".
+        session.engineReported(.idle)
+        try #require(await eventually { SyncState.of(session.status) == .upToDate })
         let checks = world.servers.checks
 
         for _ in 1 ... 9 { await world.checkClock.pass() }

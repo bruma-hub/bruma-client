@@ -148,10 +148,19 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         }
     }
 
-    private func chunkFiles(in directory: URL) throws -> [String: Int] {
-        try Dictionary(uniqueKeysWithValues: FileManager.default.contentsOfDirectory(atPath: directory.path).map { name in
-            try (name, Data(contentsOf: directory.appendingPathComponent(name)).count)
-        })
+    /// The identifier under which `upload()` records the chunks of these contents.
+    private func uploadIdentifier(of data: Data, item: String, modifiedAt date: Date, at destination: String, chunkSize: Int = 3) throws -> String {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let checksum = try CreateUploadChecksum.header(forFileAt: file.path, cancellation: NetworkOperationCancellation(log: FileProviderLogMock()))
+        return chunkUploadIdentifier(
+            forItemWithIdentifier: item,
+            fileSize: Int64(data.count),
+            modificationDate: date,
+            chunkSize: chunkSize,
+            version: (destination, checksum)
+        )
     }
 
     private func nextUploadRequest(
@@ -189,9 +198,9 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         defer { try? FileManager.default.removeItem(at: fileURL) }
         let itemIdentifier = UUID().uuidString
         let modificationDate = Date(timeIntervalSince1970: 1_700_000_000)
-        let uploadId = chunkUploadIdentifier(forItemWithIdentifier: itemIdentifier, fileSize: Int64(data.count), modificationDate: modificationDate)
-        defer { try? kit.removeLocalChunks(remoteChunkStoreFolderName: uploadId) }
         let destination = try XCTUnwrap(URL(string: account.davFilesUrl + "/file.txt"))
+        let uploadId = try uploadIdentifier(of: data, item: itemIdentifier, modifiedAt: modificationDate, at: destination.absoluteString)
+        defer { try? kit.removeLocalChunks(remoteChunkStoreFolderName: uploadId) }
         let etag = "version"
         let lock = "<opaquelocktoken:edit-lock>"
         let options = NKRequestOptions(customHeader: ["If": "<\(destination)> (\(lock))"])
@@ -236,9 +245,9 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         defer { try? FileManager.default.removeItem(at: fileURL) }
         let itemIdentifier = UUID().uuidString
         let modificationDate = Date(timeIntervalSince1970: 1_700_000_000)
-        let uploadId = chunkUploadIdentifier(forItemWithIdentifier: itemIdentifier, fileSize: Int64(data.count), modificationDate: modificationDate)
-        defer { try? kit.removeLocalChunks(remoteChunkStoreFolderName: uploadId) }
         let destination = try XCTUnwrap(URL(string: account.davFilesUrl + "/file.txt"))
+        let uploadId = try uploadIdentifier(of: data, item: itemIdentifier, modifiedAt: modificationDate, at: destination.absoluteString)
+        defer { try? kit.removeLocalChunks(remoteChunkStoreFolderName: uploadId) }
         let upload = startChunkUpload(
             fileURL: fileURL,
             destination: destination,
@@ -299,6 +308,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
             forItemWithIdentifier: itemIdentifier,
             fileSize: Int64(data.count),
             modificationDate: modificationDate,
+            chunkSize: 3,
             version: (destination.absoluteString, checksum)
         )
         defer { try? kit.removeLocalChunks(remoteChunkStoreFolderName: uploadId) }
@@ -422,18 +432,18 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         let (account, kit, requests, stoppedRequests, cleanup) = try makeChunkUploadHTTP(observeStoppingChunk: "2")
         defer { cleanup() }
         let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let data = Data(repeating: 1, count: 8)
+        let data = Data([1, 2, 3, 4, 5, 6, 7, 8])
         try data.write(to: fileURL)
         defer { try? FileManager.default.removeItem(at: fileURL) }
         let itemIdentifier = UUID().uuidString
         let modificationDate = Date(timeIntervalSince1970: 1_700_000_000)
-        let uploadId = chunkUploadIdentifier(forItemWithIdentifier: itemIdentifier, fileSize: Int64(data.count), modificationDate: modificationDate)
+        let destination = try XCTUnwrap(URL(string: account.davFilesUrl + "/file.txt"))
+        let uploadId = try uploadIdentifier(of: data, item: itemIdentifier, modifiedAt: modificationDate, at: destination.absoluteString)
         let chunksDirectory = Self.dbManager.temporaryDirectory.appendingPathComponent(uploadId, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: chunksDirectory) }
         let progress = Progress()
         let (putTasks, taskEvents) = AsyncStream<URLSessionTask>.makeStream()
         defer { taskEvents.finish() }
-        let destination = try XCTUnwrap(URL(string: account.davFilesUrl + "/file.txt"))
         let upload = startChunkUpload(
             fileURL: fileURL,
             destination: destination,
@@ -465,7 +475,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         XCTAssertNil(progress.cancellationHandler)
         let remainingChunks = try XCTUnwrap(Self.dbManager.remoteFileChunks(uploadId: uploadId))
         XCTAssertEqual(remainingChunks.map(\.fileName).sorted(), ["2", "3"])
-        XCTAssertEqual(try chunkFiles(in: chunksDirectory), ["2": 3, "3": 2])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: chunksDirectory.path))
 
         let retry = startChunkUpload(
             fileURL: fileURL,
@@ -479,6 +489,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
 
         for name in ["2", "3"] {
             let chunk = try await nextUploadRequest(from: requests, method: "PUT", name: name)
+            XCTAssertEqual(Self.body(of: chunk.request), data.subdata(in: name == "2" ? 3 ..< 6 : 6 ..< 8))
             chunk.respond(status: 201)
         }
         let move = try await nextUploadRequest(from: requests, method: "MOVE", name: ".file")
@@ -507,6 +518,240 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(retried.size, Int64(data.count))
         XCTAssertTrue(try XCTUnwrap(Self.dbManager.remoteFileChunks(uploadId: uploadId)).isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: chunksDirectory.path))
+    }
+
+    private static func body(of request: URLRequest) -> Data {
+        guard let stream = request.httpBodyStream else { return request.httpBody ?? Data() }
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+            body.append(contentsOf: buffer[0 ..< count])
+        }
+        return body
+    }
+
+    /// The sizes of the files which an upload keeps on disk.
+    private static func temporaryFiles() -> [String: Int] {
+        let directory = dbManager.temporaryDirectory
+        let paths = FileManager.default.enumerator(atPath: directory.path)?.allObjects as? [String] ?? []
+        return paths.reduce(into: [:]) { files, path in
+            let values = try? directory.appendingPathComponent(path).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            if values?.isRegularFile == true {
+                files[path] = values?.fileSize
+            }
+        }
+    }
+
+    func testTheServerGetsTheCloneWhenTheFileChangesWhileItIsSentAndNoChunkFileIsWritten() async throws {
+        let (account, kit, requests, _, cleanup) = try makeChunkUploadHTTP()
+        defer { cleanup() }
+        let data = Data([1, 2, 3, 4, 5, 6, 7, 8])
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try data.write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let destination = try XCTUnwrap(URL(string: account.davFilesUrl + "/file.txt"))
+        let before = Self.temporaryFiles()
+        let upload = startChunkUpload(
+            fileURL: fileURL,
+            destination: destination,
+            kit: kit,
+            account: account,
+            itemIdentifier: UUID().uuidString,
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        defer { upload.cancel() }
+
+        var sent = Data()
+        for name in ["1", "2", "3"] {
+            let chunk = try await nextUploadRequest(from: requests, method: "PUT", name: name)
+            // Saved in place, as an application does which keeps the file open.
+            let handle = try FileHandle(forWritingTo: fileURL)
+            try handle.write(contentsOf: Data(repeating: 9, count: data.count))
+            try handle.close()
+            sent.append(Self.body(of: chunk.request))
+            let kept = Self.temporaryFiles().filter { before[$0.key] == nil }
+            XCTAssertEqual(Array(kept.values), [data.count], "Only the clone.")
+            chunk.respond(status: 201)
+        }
+        let move = try await nextUploadRequest(from: requests, method: "MOVE", name: ".file")
+        move.respond(status: 201, headers: ["OC-FileID": "assembled-id", "OC-ETag": "assembled-etag"])
+
+        let result = try await testTaskValue(of: upload)
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(sent, data)
+        XCTAssertEqual(Self.temporaryFiles().filter { before[$0.key] == nil }, [:])
+    }
+
+    func testATransparentlyCompressedFileIsSentWhole() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let contents = try writeTransparentlyCompressedFile(at: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let checksum = try CreateUploadChecksum.header(forFileAt: file.path, cancellation: NetworkOperationCancellation(log: FileProviderLogMock()))
+
+        // Below and above the chunk size, as a new file and as an edit.
+        for (chunkSize, isNew) in [(200_000, true), (200_000, false), (30000, true), (30000, false)] {
+            let root = MockRemoteItem.rootItem(account: Self.account)
+            let name = UUID().uuidString
+            let result = await NextcloudFileProviderKit.upload(
+                fileLocatedAt: file.path,
+                toRemotePath: Self.account.davFilesUrl + "/" + name,
+                usingRemoteInterface: MockRemoteInterface(account: Self.account, rootItem: root),
+                withAccount: Self.account,
+                inChunksSized: chunkSize,
+                forItemWithIdentifier: name,
+                dbManager: Self.dbManager,
+                creatingNewFile: isNew,
+                editChecksum: isNew ? nil : checksum,
+                log: FileProviderLogMock()
+            )
+
+            XCTAssertNil(result.failure)
+            XCTAssertEqual(root.children.first { $0.name == name }?.data, contents, "chunks of \(chunkSize), new: \(isNew)")
+        }
+    }
+
+    func testAnEmptiedFileGoesUpEmpty() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let root = MockRemoteItem.rootItem(account: Self.account)
+        let name = UUID().uuidString
+
+        let result = await NextcloudFileProviderKit.upload(
+            fileLocatedAt: file.path,
+            toRemotePath: Self.account.davFilesUrl + "/" + name,
+            usingRemoteInterface: MockRemoteInterface(account: Self.account, rootItem: root),
+            withAccount: Self.account,
+            inChunksSized: 3,
+            forItemWithIdentifier: name,
+            dbManager: Self.dbManager,
+            log: FileProviderLogMock()
+        )
+
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(root.children.first { $0.name == name }?.data, Data())
+    }
+
+    func testACloneCutShortBeforeTheAssemblyIsNotAssembled() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(repeating: 1, count: 8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let root = MockRemoteItem.rootItem(account: Self.account)
+        let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: root)
+        let directory = Self.dbManager.temporaryDirectory
+        remoteInterface.chunkPreparationHandler = {
+            for path in FileManager.default.enumerator(atPath: directory.path)?.allObjects as? [String] ?? [] where path.hasSuffix("/contents") {
+                truncate(directory.appendingPathComponent(path).path, 1)
+            }
+        }
+
+        let result = await NextcloudFileProviderKit.upload(
+            fileLocatedAt: file.path,
+            toRemotePath: Self.account.davFilesUrl + "/file.txt",
+            usingRemoteInterface: remoteInterface,
+            withAccount: Self.account,
+            inChunksSized: 3,
+            forItemWithIdentifier: UUID().uuidString,
+            dbManager: Self.dbManager,
+            log: FileProviderLogMock()
+        )
+
+        XCTAssertEqual(result.failure?.underlyingError, .changedWhileRead)
+        XCTAssertTrue(root.children.isEmpty)
+    }
+
+    func testAnEditWhichChangedSinceItWasMeasuredIsNotSent() async throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("measured".utf8).write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let checksum = try CreateUploadChecksum.header(forFileAt: fileURL.path, cancellation: NetworkOperationCancellation(log: FileProviderLogMock()))
+        try Data("replaced".utf8).write(to: fileURL)
+        // Sent in chunks and sent whole.
+        for chunkSize in [3, 100] {
+            let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: MockRemoteItem.rootItem(account: Self.account))
+
+            let result = await NextcloudFileProviderKit.upload(
+                fileLocatedAt: fileURL.path,
+                toRemotePath: Self.account.davFilesUrl + "/file.txt",
+                usingRemoteInterface: remoteInterface,
+                withAccount: Self.account,
+                inChunksSized: chunkSize,
+                forItemWithIdentifier: UUID().uuidString,
+                dbManager: Self.dbManager,
+                editChecksum: checksum,
+                log: FileProviderLogMock()
+            )
+
+            XCTAssertEqual(result.failure?.underlyingError, .changedWhileRead)
+            XCTAssertEqual(remoteInterface.chunkUploadOperationCount, 0)
+            XCTAssertEqual(remoteInterface.uploadOperationCount, 0)
+        }
+    }
+
+    func testAnUploadBegunWithAnotherChunkSizeStartsOver() async throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(repeating: 1, count: 8).write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let root = MockRemoteItem.rootItem(account: Self.account)
+        let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: root)
+        remoteInterface.uploadError = NKError(statusCode: 500, fallbackDescription: "Upload failed")
+        remoteInterface.chunkUploadCompletedChunkCount = 1
+        let itemIdentifier = "other-chunk-size-\(UUID().uuidString)"
+        let chunks = UploadChunkRecorder()
+
+        for chunkSize in [3, 4] {
+            _ = await NextcloudFileProviderKit.upload(
+                fileLocatedAt: fileURL.path,
+                toRemotePath: Self.account.davFilesUrl + "/file.txt",
+                usingRemoteInterface: remoteInterface,
+                withAccount: Self.account,
+                inChunksSized: chunkSize,
+                forItemWithIdentifier: itemIdentifier,
+                dbManager: Self.dbManager,
+                modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+                log: FileProviderLogMock(),
+                chunkUploadCompleteHandler: { chunks.record($0) }
+            )
+        }
+
+        XCTAssertEqual(chunks.chunks.map(\.fileName), ["1", "1"])
+        XCTAssertEqual(Self.dbManager.remoteChunkStoreFolderNames()?.filter { $0.hasPrefix(chunkUploadIdentifierPrefix(forItemWithIdentifier: itemIdentifier)) }.count, 1)
+    }
+
+    func testAnUploadOfAnEarlierVersionWithChunkFilesStartsOver() async throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data(repeating: 1, count: 8).write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let itemIdentifier = "earlier-version-\(UUID().uuidString)"
+        // The earlier identifier had no chunk size.
+        let earlier = chunkUploadIdentifierPrefix(forItemWithIdentifier: itemIdentifier) + "8_1700000000"
+        let directory = Self.dbManager.temporaryDirectory.appendingPathComponent(earlier, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data([1, 1, 1]).write(to: directory.appendingPathComponent("2"))
+        Self.dbManager.addRemoteFileChunks([RemoteFileChunk(fileName: "2", size: 6, remoteChunkStoreFolderName: earlier)])
+        let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: MockRemoteItem.rootItem(account: Self.account))
+        remoteInterface.chunkUploadDirectories[earlier] = directory
+        let chunks = UploadChunkRecorder()
+
+        let result = await NextcloudFileProviderKit.upload(
+            fileLocatedAt: fileURL.path,
+            toRemotePath: Self.account.davFilesUrl + "/file.txt",
+            usingRemoteInterface: remoteInterface,
+            withAccount: Self.account,
+            inChunksSized: 3,
+            forItemWithIdentifier: itemIdentifier,
+            dbManager: Self.dbManager,
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            log: FileProviderLogMock(),
+            chunkUploadCompleteHandler: { chunks.record($0) }
+        )
+
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(chunks.chunks.map(\.fileName), ["1", "2", "3"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertFalse(Self.dbManager.hasRemoteFileChunks(uploadId: earlier))
     }
 
     func testAnUploadWhichNeedsNoRoomDoesNotAskForTheQuota() async throws {
@@ -1134,11 +1379,6 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         let remotePath = Self.account.davFilesUrl + "/file.txt"
         let chunkSize = 3
         let itemIdentifier = "chunked-upload-\(UUID().uuidString)"
-        let chunkDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mock-chunks-\(UUID().uuidString)", isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunkDirectory
-        defer { try? FileManager.default.removeItem(at: chunkDirectory) }
-
         let uploadedChunks = UploadChunkRecorder()
         let result = await NextcloudFileProviderKit.upload(
             fileLocatedAt: fileUrl.path,
@@ -1149,11 +1389,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
             forItemWithIdentifier: itemIdentifier,
             dbManager: Self.dbManager,
             log: FileProviderLogMock(),
-            chunkUploadCompleteHandler: { chunk in
-                uploadedChunks.record(chunk, fileExists: FileManager.default.fileExists(
-                    atPath: chunkDirectory.appendingPathComponent(chunk.fileName).path
-                ))
-            }
+            chunkUploadCompleteHandler: { uploadedChunks.record($0) }
         )
         let expectedChunkCount = Int(ceil(Double(data.count) / Double(chunkSize)))
 
@@ -1172,8 +1408,6 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(
             Int(lastUploadedChunk.size), data.count - ((lastUploadedChunkNameInt - 1) * chunkSize)
         )
-        XCTAssertTrue(uploadedChunks.chunksExisted)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: chunkDirectory.path))
         XCTAssertEqual(
             Self.dbManager.remoteChunkStoreFolderNames()?
                 .filter { $0.hasPrefix(chunkUploadIdentifierPrefix(forItemWithIdentifier: itemIdentifier)) }
@@ -1182,7 +1416,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         )
     }
 
-    func testFailedChunkedUploadKeepsTemporaryChunksForResume() async throws {
+    func testFailedChunkedUploadKeepsTheUnsentChunksForResume() async throws {
         let fileUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let data = Data(repeating: 1, count: 8)
         try data.write(to: fileUrl)
@@ -1195,11 +1429,6 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
 
         let chunkSize = 3
         let itemIdentifier = "failed-chunked-upload-\(UUID().uuidString)"
-        let chunkDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mock-chunks-\(UUID().uuidString)", isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunkDirectory
-        defer { try? FileManager.default.removeItem(at: chunkDirectory) }
-
         let result = await NextcloudFileProviderKit.upload(
             fileLocatedAt: fileUrl.path,
             toRemotePath: Self.account.davFilesUrl + "/file.txt",
@@ -1212,66 +1441,10 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         )
 
         XCTAssertEqual(result.failure?.underlyingError.errorCode, 500)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: chunkDirectory.path))
-        // The server has the first chunk, so only the other two still take room.
-        XCTAssertEqual(try chunkFiles(in: chunkDirectory), ["2": 3, "3": 2])
-        XCTAssertEqual(
-            Self.dbManager.remoteChunkStoreFolderNames()?
-                .filter { $0.hasPrefix(chunkUploadIdentifierPrefix(forItemWithIdentifier: itemIdentifier)) }
-                .count,
-            2
-        )
-    }
-
-    func testASentChunkWhoseRecordCannotBeRemovedIsKept() async throws {
-        let fileUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data(repeating: 1, count: 8).write(to: fileUrl)
-        defer { try? FileManager.default.removeItem(at: fileUrl) }
-
-        let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: MockRemoteItem.rootItem(account: Self.account))
-        remoteInterface.uploadError = NKError(statusCode: 500, fallbackDescription: "Upload failed")
-        remoteInterface.chunkUploadCompletedChunkCount = 1
-        let chunkDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mock-chunks-\(UUID().uuidString)", isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunkDirectory
-        defer { try? FileManager.default.removeItem(at: chunkDirectory) }
-        let database = Self.dbManager
-        // From here on no record can be removed.
-        remoteInterface.chunkPreparationHandler = { try? database.breakTableForTesting(RemoteFileChunkRecord.databaseTableName) }
-        defer { Self.dbManager.recreateTablesForTesting() }
-
-        let result = await NextcloudFileProviderKit.upload(
-            fileLocatedAt: fileUrl.path,
-            toRemotePath: Self.account.davFilesUrl + "/file.txt",
-            usingRemoteInterface: remoteInterface,
-            withAccount: Self.account,
-            inChunksSized: 3,
-            forItemWithIdentifier: "kept-chunk-\(UUID().uuidString)",
-            dbManager: Self.dbManager,
-            log: FileProviderLogMock()
-        )
-
-        XCTAssertEqual(result.failure?.underlyingError.errorCode, 500)
-        XCTAssertEqual(try chunkFiles(in: chunkDirectory), ["1": 3, "2": 3, "3": 2])
-    }
-
-    func testAChunkFolderWhichCannotBeMadeReportsTheSystemsReason() async throws {
-        let name = UUID().uuidString
-        let blocking = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        try Data().write(to: blocking)
-        defer { try? FileManager.default.removeItem(at: blocking) }
-
-        let result = await NextcloudKit().chunkedUpload(
-            localPath: blocking.path,
-            remotePath: Self.account.davFilesUrl + "/file.txt",
-            remoteChunkStoreFolderName: name,
-            chunkSize: 3,
-            remainingChunks: [],
-            account: Self.account,
-            log: FileProviderLogMock()
-        )
-
-        XCTAssertEqual(result.failure?.underlyingError.errorCode, CocoaError.Code.fileWriteFileExists.rawValue)
+        // The server has the first chunk.
+        let uploadId = try XCTUnwrap(Self.dbManager.remoteChunkStoreFolderNames()?
+            .first { $0.hasPrefix(chunkUploadIdentifierPrefix(forItemWithIdentifier: itemIdentifier)) })
+        XCTAssertEqual(Self.dbManager.remoteFileChunks(uploadId: uploadId)?.map(\.fileName), ["2", "3"])
     }
 
     func testChunkedUploadIsNotStartedWhenTheRecordedChunksCannotBeRead() async throws {
@@ -1280,11 +1453,6 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         defer { try? FileManager.default.removeItem(at: fileUrl) }
 
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: MockRemoteItem.rootItem(account: Self.account))
-        let chunkDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mock-chunks-\(UUID().uuidString)", isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunkDirectory
-        defer { try? FileManager.default.removeItem(at: chunkDirectory) }
-
         // Starting from scratch would overwrite the chunks recorded for a resumable upload.
         try Self.dbManager.breakTableForTesting(RemoteFileChunkRecord.databaseTableName)
         defer { Self.dbManager.recreateTablesForTesting() }
@@ -1302,7 +1470,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
 
         XCTAssertEqual(result.failure?.underlyingError, .metadataDatabaseUnreadable)
         XCTAssertNil(result.ocId)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: chunkDirectory.path), "No chunk was uploaded.")
+        XCTAssertEqual(remoteInterface.chunkUploadOperationCount, 0, "No chunk was uploaded.")
     }
 
     func testDirectCreateDoesNotSendPutWhenPendingUploadCannotBeRecorded() async throws {
@@ -1366,7 +1534,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         XCTAssertNil(result.createAttempt)
     }
 
-    func testFailedChunkedUploadWithoutRemainingChunksRemovesTemporaryDirectory() async throws {
+    func testFailedChunkedUploadWithoutRemainingChunksLeavesNoRecord() async throws {
         let fileUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let data = Data(repeating: 1, count: 8)
         try data.write(to: fileUrl)
@@ -1379,11 +1547,6 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         remoteInterface.uploadError = NKError(statusCode: 500, fallbackDescription: "Upload failed")
 
         let itemIdentifier = "failed-complete-chunks-\(UUID().uuidString)"
-        let chunkDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("mock-chunks-\(UUID().uuidString)", isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunkDirectory
-        defer { try? FileManager.default.removeItem(at: chunkDirectory) }
-
         let result = await NextcloudFileProviderKit.upload(
             fileLocatedAt: fileUrl.path,
             toRemotePath: Self.account.davFilesUrl + "/file.txt",
@@ -1396,7 +1559,6 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         )
 
         XCTAssertEqual(result.failure?.underlyingError.errorCode, 500)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: chunkDirectory.path))
         XCTAssertEqual(
             Self.dbManager.remoteChunkStoreFolderNames()?
                 .filter { $0.hasPrefix(chunkUploadIdentifierPrefix(forItemWithIdentifier: itemIdentifier)) }
@@ -1419,11 +1581,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         // bookkeeping under exactly that derived id so the resume path recognises identical content.
         let itemIdentifier = "resume-item"
         let modificationDate = Date(timeIntervalSince1970: 1_700_000_000)
-        let uploadId = chunkUploadIdentifier(
-            forItemWithIdentifier: itemIdentifier,
-            fileSize: Int64(data.count),
-            modificationDate: modificationDate
-        )
+        let uploadId = try uploadIdentifier(of: data, item: itemIdentifier, modifiedAt: modificationDate, at: Self.account.davFilesUrl + "/file.txt")
 
         let previousUploadedChunkNum = 1
         let previousUploadedChunk = RemoteFileChunk(
@@ -1804,6 +1962,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
             forItemWithIdentifier: itemIdentifier,
             fileSize: Int64(data.count),
             modificationDate: staleModificationDate,
+            chunkSize: chunkSize,
             version: staleChecksum.map { (remotePath, $0) }
         )
         let staleChunksDirectory = FileManager.default.temporaryDirectory
@@ -1828,13 +1987,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         }
 
         try data.write(to: fileUrl)
-        let newChecksum = try creatingNewFile ? CreateUploadChecksum.header(forFileAt: fileUrl.path, cancellation: cancellation) : nil
-        let newUploadId = chunkUploadIdentifier(
-            forItemWithIdentifier: itemIdentifier,
-            fileSize: Int64(data.count),
-            modificationDate: newModificationDate,
-            version: newChecksum.map { (remotePath, $0) }
-        )
+        let newUploadId = try uploadIdentifier(of: data, item: itemIdentifier, modifiedAt: newModificationDate, at: remotePath, chunkSize: chunkSize)
         XCTAssertNotEqual(staleUploadId, newUploadId)
 
         let uploadedChunks = UploadChunkRecorder()

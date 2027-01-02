@@ -1,10 +1,35 @@
 //  SPDX-FileCopyrightText: 2026 Bruma project
 //  SPDX-License-Identifier: GPL-2.0-or-later
 
+import Alamofire
 import Foundation
+import NextcloudFileProviderKitMocks
 import NextcloudKit
 @testable import NextcloudFileProviderKit
+import os
+@testable import TestInterface
 import Testing
+
+/// Hands the task over as NextcloudKit does for a chunk: on the queue of the options, before the answer goes there too.
+private final class RefusedChunkInterface: MockRemoteInterface, @unchecked Sendable {
+    override func chunkedUpload(
+        localPath _: String, remotePath _: String, remoteChunkStoreFolderName _: String, localDirectory _: URL, chunkSize _: Int, remainingChunks _: [RemoteFileChunk],
+        creationDate _: Date?, modificationDate _: Date?, overwrite _: Bool, destinationEtag _: String?, account: Account, options: NKRequestOptions,
+        currentNumChunksUpdateHandler _: @escaping (Int) -> Void, chunkCounter _: @escaping (Int) -> Void, log _: any FileProviderLogging,
+        chunkUploadStartHandler _: @escaping ([RemoteFileChunk]) -> Void, requestHandler _: @escaping (UploadRequest) -> Void,
+        taskHandler: @escaping (URLSessionTask) -> Void, progressHandler _: @escaping (Progress) -> Void, assemblyChecksum _: @escaping () throws -> String?,
+        chunkUploadCompleteHandler _: @escaping (RemoteFileChunk) -> Void
+    ) async -> (account: String, file: NKFile?, chunksDirectory: URL?, failure: UploadFailure?) {
+        let task = URLSession.shared.dataTask(with: URL(fileURLWithPath: "/chunk"))
+        nonisolated(unsafe) let handOver = taskHandler
+        options.queue.async {
+            Thread.sleep(forTimeInterval: 0.2)
+            handOver(task)
+        }
+        await withCheckedContinuation { continuation in options.queue.async { continuation.resume() } }
+        return (account.ncKitAccount, nil, nil, .other(NKError(statusCode: 429, fallbackDescription: "Too Many Requests")))
+    }
+}
 
 @Suite(.timeLimit(.minutes(5)))
 struct RateLimitTests {
@@ -104,6 +129,51 @@ struct RateLimitTests {
         #expect(limit.isWaiting(for: server.account.serverUrl))
         clock.advance(2)
         #expect(!limit.isWaiting(for: server.account.serverUrl))
+    }
+
+    /// NextcloudKit hands the task of these requests over on the main queue.
+    @Test(arguments: ["MOVE", "MKCOL"])
+    func theTimeIsNotLostWhileTheMainThreadIsBusy(method: String) async {
+        let server = DAVServerMock()
+        defer { server.stop() }
+        let clock = TestClock()
+        let limit = RateLimit(now: { clock.now })
+        let remote = RateLimitedRemote(server.kit, limit: limit)
+        server.answer { _ in DAVServerMock.Reply(status: 429, headers: ["Retry-After": "300"]) }
+        let folder = server.account.davFilesUrl + "/New"
+        // Released by the answer, or after a while if the answer waits for the main thread, as it should.
+        let answered = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { _ = answered.wait(timeout: .now() + 2) }
+
+        let error = if method == "MOVE" {
+            await remote.move(
+                remotePathSource: folder, remotePathDestination: folder + "2", overwrite: false, account: server.account, options: .init(), taskHandler: { _ in }
+            ).error
+        } else {
+            await remote.createFolder(remotePath: folder, account: server.account, options: .init(), taskHandler: { _ in }).error
+        }
+        answered.signal()
+
+        #expect(error.errorCode == 429)
+        clock.advance(299)
+        #expect(limit.isWaiting(for: server.account.serverUrl))
+    }
+
+    @Test func theTaskOfAChunkIsHandedOverBeforeTheAnswerAlsoOnAConcurrentQueue() async {
+        let account = Account(user: "login", id: "user", serverUrl: "https://chunks.example.invalid", password: "test")
+        let remote = RateLimitedRemote(RefusedChunkInterface(account: account), limit: RateLimit())
+        let isHandedOver = OSAllocatedUnfairLock(initialState: false)
+
+        let result = await remote.chunkedUpload(
+            localPath: "/file", remotePath: account.davFilesUrl + "/file", remoteChunkStoreFolderName: "chunks", localDirectory: FileManager.default.temporaryDirectory,
+            chunkSize: 1, remainingChunks: [], creationDate: nil, modificationDate: nil, overwrite: true, destinationEtag: nil, account: account,
+            options: NKRequestOptions(queue: .global(qos: .utility)), currentNumChunksUpdateHandler: { _ in }, chunkCounter: { _ in }, log: FileProviderLogMock(),
+            chunkUploadStartHandler: { _ in }, requestHandler: { _ in }, taskHandler: { _ in isHandedOver.withLock { $0 = true } }, progressHandler: { _ in },
+            assemblyChecksum: { nil }, chunkUploadCompleteHandler: { _ in }
+        )
+
+        #expect(result.failure?.underlyingError.errorCode == 429)
+        #expect(isHandedOver.withLock { $0 })
     }
 
     @Test func aWaitNotedBeforeTheClockWasSetBackEnds() {

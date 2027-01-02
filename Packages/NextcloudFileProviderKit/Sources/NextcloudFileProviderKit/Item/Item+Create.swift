@@ -237,7 +237,7 @@ public extension Item {
             if case .recoveryUnconfirmed = failure, !error.isRefusedLogin, error.errorCode != 403 {
                 return (nil, NSFileProviderError(.serverUnreachable))
             }
-            if createAttempt != nil, error.isAmbiguousCreateResponse, !error.isCancelledError {
+            if createAttempt != nil, error.isAmbiguousCreateResponse, !error.isCancelledError, !error.isRefusedLogin {
                 return (nil, NSFileProviderError(.serverUnreachable))
             }
             // A taken name was reported above. Here a 405 means that something on the way refuses uploads.

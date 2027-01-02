@@ -281,12 +281,8 @@ public extension ItemMetadata {
             && comparingMetadata.date == date
             && comparingMetadata.permissions == permissions
             && comparingMetadata.hasPreview == hasPreview
-            && comparingMetadata.note == note
             && comparingMetadata.lock == lock
             && comparingMetadata.lockTimeOut == lockTimeOut
-            && comparingMetadata.sharePermissionsCollaborationServices
-            == sharePermissionsCollaborationServices
-            && comparingMetadata.favorite == favorite
             && comparingMetadata.size == size
     }
 

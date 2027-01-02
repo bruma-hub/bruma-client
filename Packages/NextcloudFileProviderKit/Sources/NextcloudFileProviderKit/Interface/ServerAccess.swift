@@ -364,10 +364,6 @@ final class ServerAccess: RemoteInterface {
         return await server.isUploadFolderGone(remoteChunkStoreFolderName, of: account)
     }
 
-    func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String, in localDirectory: URL) {
-        server.removeLocalChunk(remoteChunkStoreFolderName: remoteChunkStoreFolderName, fileName: fileName, in: localDirectory)
-    }
-
     func removeLocalChunks(remoteChunkStoreFolderName: String, in localDirectory: URL) throws {
         try server.removeLocalChunks(remoteChunkStoreFolderName: remoteChunkStoreFolderName, in: localDirectory)
     }

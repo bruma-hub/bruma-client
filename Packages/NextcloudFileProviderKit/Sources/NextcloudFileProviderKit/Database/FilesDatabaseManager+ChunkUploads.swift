@@ -101,6 +101,21 @@ extension FilesDatabaseManager {
         }
     }
 
+    /// The uploads with recorded chunks of items which are not stored, as a new file is until it is up, and which are not marked
+    /// for cleanup. `nil` when the database could not be read.
+    func newItemChunkUploadIdentifiers() -> Set<String>? {
+        database.read("Could not decide which chunk uploads are of new items.") { db in
+            let recorded = try RemoteFileChunkRecord
+                .select(RemoteFileChunkRecord.Columns.remoteChunkStoreFolderName, as: String.self)
+                .fetchAll(db)
+            let pending = try Set(PendingChunkUploadCleanupRecord.fetchAll(db).map(\.uploadIdentifier))
+            return try Set(recorded).subtracting(pending).filter { identifier in
+                guard let item = itemIdentifier(ofChunkUpload: identifier) else { return false }
+                return try ItemMetadataRecord.filter(key: item).fetchCount(db) == 0
+            }
+        }
+    }
+
     /// Upload identifiers whose local cleanup failed and has to be retried.
     func pendingChunkUploadCleanupIdentifiers() -> [String] {
         database.read("Could not fetch the pending chunk upload cleanups.") { db in

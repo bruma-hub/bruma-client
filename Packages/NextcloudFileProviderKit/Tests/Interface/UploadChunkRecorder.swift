@@ -7,7 +7,6 @@ import NextcloudFileProviderKit
 public final class UploadChunkRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var recordedChunks: [(fileName: String, size: Int64)] = []
-    private var recordedChunksExisted = false
 
     public init() {}
 
@@ -17,16 +16,9 @@ public final class UploadChunkRecorder: @unchecked Sendable {
         return recordedChunks
     }
 
-    public var chunksExisted: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedChunksExisted
-    }
-
-    public func record(_ chunk: RemoteFileChunk, fileExists: Bool = false) {
+    public func record(_ chunk: RemoteFileChunk) {
         lock.lock()
         defer { lock.unlock() }
         recordedChunks.append((chunk.fileName, chunk.size))
-        recordedChunksExisted = fileExists
     }
 }

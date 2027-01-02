@@ -37,8 +37,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         let observedTask = try urlSession.map { session in
             try observedNetworkTask(in: session, url: XCTUnwrap(URL(string: "https://example.invalid/resource")))
         }
-        let chunkDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: chunkDirectory) }
         if cancelDuringChunkPreparation {
             let itemIdentifier = remoteItem.identifier
             remoteInterface.chunkPreparationHandler = {
@@ -60,7 +58,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         } else if cancelDuringUpload {
             remoteInterface.uploadRequest = request
             remoteInterface.uploadTask = observedTask?.task
-            remoteInterface.chunkUploadDirectory = chunkDirectory
             remoteInterface.chunkUploadCompletedChunkCount = 1
             remoteInterface.uploadHandler = {
                 progress.cancel()
@@ -133,9 +130,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
             }
             let expectedRemainingCount = chunkSize.map { max(0, Int(ceil(Double(newContents.count) / Double($0))) - 1) } ?? 0
             XCTAssertEqual(remainingChunks.count, expectedRemainingCount)
-            for chunk in remainingChunks {
-                XCTAssertTrue(FileManager.default.fileExists(atPath: chunkDirectory.appendingPathComponent(chunk.fileName).path))
-            }
         }
         let storedMetadata = try XCTUnwrap(Self.dbManager.itemMetadata(ocId: itemMetadata.ocId))
         XCTAssertFalse(storedMetadata.uploaded)
@@ -465,9 +459,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
     func testCancellationDuringSuccessfulChunkAssemblyPersistsModifiedItem() async throws {
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
         let progress = Progress()
-        let chunksDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunksDirectory
-        defer { try? FileManager.default.removeItem(at: chunksDirectory) }
         remoteInterface.chunkAssemblyHandler = {
             progress.cancel()
             let cancelled = await waitForCancellation()
@@ -511,7 +502,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         XCTAssertEqual(stored.sessionError, "")
         XCTAssertEqual(remoteItem.data, contents)
         XCTAssertEqual(remoteInterface.uploadOperationCount, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: chunksDirectory.path))
         XCTAssertTrue(try XCTUnwrap(Self.dbManager.remoteChunkStoreFolderNames()).isEmpty)
     }
 
@@ -3219,13 +3209,7 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         defer { try? FileManager.default.removeItem(at: newContentsUrl) }
 
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
-        remoteInterface.returnsChunkUploadDirectory = false
         remoteInterface.removeLocalChunksError = CocoaError(.fileWriteNoPermission)
-
-        let chunksDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("failed-cleanup-chunks-\(UUID().uuidString)", isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunksDirectory
-        defer { try? FileManager.default.removeItem(at: chunksDirectory) }
 
         let itemMetadata = remoteItem.toItemMetadata(account: Self.account)
         Self.dbManager.addItemMetadata(itemMetadata)
@@ -3275,11 +3259,6 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
         remoteInterface.uploadError = NKError(statusCode: 500, fallbackDescription: "Upload failed")
         remoteInterface.chunkUploadCompletedChunkCount = 1
-        let chunksDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("failed-modify-chunks-\(UUID().uuidString)", isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunksDirectory
-        defer { try? FileManager.default.removeItem(at: chunksDirectory) }
-
         let itemMetadata = remoteItem.toItemMetadata(account: Self.account)
         Self.dbManager.addItemMetadata(itemMetadata)
 
@@ -3337,6 +3316,7 @@ final class ItemModifyTests: NextcloudFileProviderKitTestCase {
             forItemWithIdentifier: itemMetadata.ocId,
             fileSize: Int64(newContents.count),
             modificationDate: modificationDate,
+            chunkSize: chunkSize,
             version: (itemMetadata.remotePath(), checksum)
         )
 

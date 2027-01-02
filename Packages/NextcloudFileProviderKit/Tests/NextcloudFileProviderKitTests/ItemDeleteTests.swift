@@ -491,7 +491,8 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         let chunkUploadId = chunkUploadIdentifier(
             forItemWithIdentifier: itemIdentifier,
             fileSize: 8,
-            modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            chunkSize: 3
         )
         let chunksDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("deleted-item-chunks-\(UUID().uuidString)", isDirectory: true)
@@ -663,7 +664,8 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         let chunkUploadId = chunkUploadIdentifier(
             forItemWithIdentifier: itemIdentifier,
             fileSize: 8,
-            modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            chunkSize: 3
         )
         let chunksDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("failed-delete-chunks-\(UUID().uuidString)", isDirectory: true)
@@ -739,7 +741,8 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         let chunkUploadId = chunkUploadIdentifier(
             forItemWithIdentifier: remoteItem.identifier,
             fileSize: 8,
-            modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            chunkSize: 3
         )
         let chunksDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("deleted-descendant-chunks-\(UUID().uuidString)", isDirectory: true)
@@ -813,7 +816,8 @@ final class ItemDeleteTests: NextcloudFileProviderKitTestCase {
         let chunkUploadId = chunkUploadIdentifier(
             forItemWithIdentifier: remoteItem.identifier,
             fileSize: 8,
-            modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            chunkSize: 3
         )
         setChunkUploadIdentifier(
             uploadIdentifier: chunkUploadId,

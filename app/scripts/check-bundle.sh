@@ -5,6 +5,7 @@
 # build is unsigned, if a binary is not validly signed by the app's team or an executable lacks library validation:
 # check-bundle.sh [--unsigned | --release] <app>. With --release it also fails unless every binary is signed with a
 # Developer ID and a secure timestamp and holds both architectures, and no executable has get-task-allow.
+# It also fails without the app icon, and where an app with an update feed lacks a part of the updater.
 set -eu
 
 unsigned=
@@ -119,6 +120,11 @@ Timestamp='*) ;; *) fail "${1#"$app"/} is signed without a secure timestamp" ;; 
     done
 }
 
+info() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist" 2>/dev/null; }
+icon=$(info CFBundleIconName) || icon=
+[ -n "$icon" ] || fail 'the app names no icon (CFBundleIconName)'
+[ -f "$app/Contents/Resources/Assets.car" ] || fail 'the app has no asset catalog (Contents/Resources/Assets.car)'
+
 find "$app" -type d \( -name '*.app' -o -name '*.appex' -o -name '*.xpc' \) >"$work/bundles" || die "find failed in $app"
 find "$app" -type f >"$work/files" || die "find failed in $app"
 
@@ -174,6 +180,36 @@ while IFS= read -r binary; do
         fi
     fi
 done <"$work/binaries"
+
+# An app with an update feed needs the updater and everything it starts outside the sandbox. A released one needs the feed.
+feed=$(info SUFeedURL) && has_feed=1 || has_feed=
+if [ -n "$has_feed" ] || [ -n "$release" ]; then
+    case $feed in '' | https://*) ;; *) fail "the update feed is not https: $feed" ;; esac
+    if [ -n "$release" ]; then
+        public_key=$(info SUPublicEDKey) || public_key=
+        [ -n "$has_feed" ] && [ -n "$feed" ] && [ -n "$public_key" ] || fail 'a release needs an update feed and its public key'
+        # Without these an update that the key did not sign can be installed.
+        for setting in SURequireSignedFeed:true SUVerifyUpdateBeforeExtraction:true SURequireFeedBundleIdentifier:true SUSignedFeedFailureExpirationInterval:0; do
+            [ "$(info "${setting%:*}")" = "${setting#*:}" ] || fail "${setting%:*} is not ${setting#*:}"
+        done
+    fi
+    [ "$(info SUEnableInstallerLauncherService)" = true ] || fail 'SUEnableInstallerLauncherService is not set'
+    sparkle=$app/Contents/Frameworks/Sparkle.framework/Versions/B
+    for part in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater XPCServices/Installer.xpc/Contents/MacOS/Installer; do
+        [ -f "$sparkle/$part" ] || fail "the updater's $part is missing"
+    done
+    if [ -z "$unsigned" ]; then
+        [ ! -f "$sparkle/Autoupdate" ] || check_hardening "$sparkle/Autoupdate"
+        identifier=$(info CFBundleIdentifier) || die "no CFBundleIdentifier in $app"
+        entitlements=$(codesign -d --entitlements - --xml "$app" 2>"$work/codesign") || die "codesign could not read the entitlements of $app"
+        for service in spks spki; do
+            case $entitlements in
+            *">$identifier-$service<"*) ;;
+            *) fail "the app may not reach the updater's service $identifier-$service" ;;
+            esac
+        done
+    fi
+fi
 
 [ ! -e "$work/failures" ] || exit 1
 echo "Bundle checked${unsigned:+, signatures not}: $count binaries in ${app##*/}"

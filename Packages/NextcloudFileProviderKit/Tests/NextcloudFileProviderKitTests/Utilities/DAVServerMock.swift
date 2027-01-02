@@ -103,22 +103,7 @@ final class DAVServerMock: Sendable {
     init(majorVersion: Int = 32, features: Features = Features()) {
         host = "\(UUID().uuidString.lowercased()).example.invalid"
         account = Account(user: "login", id: "user", serverUrl: "https://" + host, password: "test")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [MockHTTPURLProtocol.self]
-        kit.nkCommonInstance.nksessions = SynchronizedNKSessionArray([NKSession(
-            nkCommonInstance: kit.nkCommonInstance,
-            urlBase: account.serverUrl,
-            user: account.username,
-            userId: account.id,
-            password: account.password,
-            account: account.ncKitAccount,
-            userAgent: "FileProvider-test",
-            groupIdentifier: "",
-            httpMaximumConnectionsPerHost: 1,
-            httpMaximumConnectionsPerHostInDownload: 1,
-            httpMaximumConnectionsPerHostInUpload: 1,
-            sessionDataOverride: Alamofire.Session(configuration: configuration)
-        )])
+        installSession()
         MockHTTPURLProtocol.setHandlers(
             forHost: host,
             start: { [self] http in
@@ -141,6 +126,26 @@ final class DAVServerMock: Sendable {
             },
             stop: { _ in }
         )
+    }
+
+    /// The session of the account, as after a sign-in.
+    func installSession() {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockHTTPURLProtocol.self]
+        kit.nkCommonInstance.nksessions = SynchronizedNKSessionArray([NKSession(
+            nkCommonInstance: kit.nkCommonInstance,
+            urlBase: account.serverUrl,
+            user: account.username,
+            userId: account.id,
+            password: account.password,
+            account: account.ncKitAccount,
+            userAgent: "FileProvider-test",
+            groupIdentifier: "",
+            httpMaximumConnectionsPerHost: 1,
+            httpMaximumConnectionsPerHostInDownload: 1,
+            httpMaximumConnectionsPerHostInUpload: 1,
+            sessionDataOverride: Alamofire.Session(configuration: configuration)
+        )])
     }
 
     /// Must be called at the end of a test, because the registered handlers keep the server alive.

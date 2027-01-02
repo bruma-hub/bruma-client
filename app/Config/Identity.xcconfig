@@ -5,3 +5,14 @@ DEVELOPMENT_TEAM =
 CLIENT_EXTENSION_IDENTIFIER = $(CLIENT_BUNDLE_IDENTIFIER).files
 CLIENT_UI_EXTENSION_IDENTIFIER = $(CLIENT_BUNDLE_IDENTIFIER).files-ui
 CLIENT_APP_GROUP = $(DEVELOPMENT_TEAM).$(CLIENT_BUNDLE_IDENTIFIER)
+
+// The app icon: a placeholder, unless the folder with Bruma's artwork is there.
+CLIENT_APP_ICON = PlaceholderIcon
+#include? "../Artwork/Icon.xcconfig"
+
+// Updates. $() keeps the two slashes from starting a comment.
+CLIENT_UPDATE_FEED = https:/$()/github.com/bruma-hub/bruma-client/releases/latest/download/appcast.xml
+// The public EdDSA key of the updates. While it is empty, the app has no updates.
+CLIENT_UPDATE_KEY =
+// The keychain account that holds the private key on the Mac that makes releases.
+CLIENT_UPDATE_KEY_ACCOUNT = bruma

@@ -204,7 +204,7 @@ extension Item {
                 includeHiddenFiles: [],
                 requestBody: nil,
                 account: account,
-                options: .init(),
+                options: .init(createProperties: [.id, .resourcetype]),
                 taskHandler: { task in
                     cancellation.register(task: task)
                     registerTask(task)

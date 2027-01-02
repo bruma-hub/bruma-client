@@ -21,9 +21,12 @@ import Observation
     var databaseProgress: String? { databaseWork.values.first }
     private var lists: [UUID: Lists] = [:]
     @ObservationIgnored private let model: AppModel
+    @ObservationIgnored private let updates: () -> Updates?
 
-    init(model: AppModel) {
+    /// - Parameter updates: Asked when needed, because the updater itself waits for what is being answered here.
+    init(model: AppModel, updates: @escaping () -> Updates? = { nil }) {
         self.model = model
+        self.updates = updates
     }
 
     var rows: [ActivityRow] {
@@ -45,6 +48,7 @@ import Observation
             account.isPasswordUnsaved = session.isPasswordUnsaved
             account.databaseProblem = session.databaseProblem
             account.databaseLosses = session.databaseLosses
+            account.canCheckForUpdates = updates()?.isAvailable == true
             account.isAwaitingImport = status.isAwaitingImport
             account.hasAskedMacOS = session.hasAskedMacOS
             account.recent = session.recentTransfers
@@ -84,6 +88,12 @@ import Observation
 
     /// - Parameter leavePanel: Called before an alert or a save panel, which needs the keyboard.
     func perform(_ action: ActivityAction, on row: ActivityRow, leavePanel: @escaping @MainActor () -> Void = {}) {
+        // No answer, so the row is not marked as at work, which would hold the update back.
+        if action == .checkForUpdates {
+            leavePanel()
+            updates()?.check()
+            return
+        }
         // What was confirmed has to be what is answered.
         let asked = model.sessions.first { $0.id == row.account }?.databaseProblem
         // Here and not in the task, where a modal alert would hold up everything else on the main actor.
@@ -170,7 +180,7 @@ import Observation
                 let deletions: [QueueItem.Kind] = [.deletion(toTrash: false), .deletion(toTrash: true)]
                 let isDeletion = lists[session.id]?.queue.contains { $0.id == item && deletions.contains($0.kind) } == true
                 return try await ActionMessage.text(for: session.pendingActions.cancel(item), deletion: isDeletion)
-            case .showInFinder, .showFolder, .dismissPreserved, .answerDatabase, .dismissLosses, .askMacOSAgain, .showNextQuestions, .signIn, .reviewTerms, .reportProblem:
+            case .showInFinder, .showFolder, .dismissPreserved, .answerDatabase, .dismissLosses, .askMacOSAgain, .showNextQuestions, .signIn, .reviewTerms, .checkForUpdates, .reportProblem:
                 return nil
         }
     }

@@ -159,6 +159,12 @@ import OSLog
         return running + waiting.filter { item in !running.contains { $0.id == item.id && $0.kind == .download } }
     }
 
+    /// What runs now besides downloads. Throws if the engine does not say.
+    func changes() async throws -> [QueueItem] {
+        guard let engine = engine() else { throw Failure.notConnected }
+        return try await engine.changes()
+    }
+
     /// Throws `CancellationError` if the session ends meanwhile.
     func cancel(_ identifier: String) async throws -> CancelResult {
         guard let folder = folder(), let engine = engine() else { throw Failure.notConnected }

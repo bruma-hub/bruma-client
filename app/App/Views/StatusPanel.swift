@@ -18,6 +18,8 @@ struct PanelActions {
     var openSettings: (UUID?) -> Void = { _ in }
     var reportProblem: () -> Void = {}
     var about: () -> Void = {}
+    /// Nil where the app cannot update itself, and then no command says so.
+    var checkForUpdates: (() -> Void)?
     var quit: () -> Void = {}
 }
 
@@ -156,6 +158,9 @@ struct StatusPanel<Activity: View>: View {
         Button("Report a Problem…", action: actions.reportProblem)
         Divider()
         Button("About \(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "")", action: actions.about)
+        if let checkForUpdates = actions.checkForUpdates {
+            Button("Check for Updates…", action: checkForUpdates)
+        }
         Button("Settings…") { actions.openSettings(nil) }
             .keyboardShortcut(",")
         Button("Quit \(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "")", action: actions.quit)

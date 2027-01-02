@@ -152,7 +152,7 @@ public enum SyncFailure: Sendable, CaseIterable {
             case .folderKeptBack: "Its folder stays only on this Mac because of an ignored pattern, so the server still has this item where it was. Move it out of that folder."
             case .nameTaken: "Another item on the server has the same name."
             case .missing: "This item or its folder is no longer on the server."
-            case .diskFull: "There is not enough free space on this Mac. Uploading a large file needs three times its size free."
+            case .diskFull: "There is not enough free space on this Mac. Uploading a large file needs 500 MB free, and its size more if it is on another disk."
             case .temporary: "This item could not be synced yet. macOS will try again."
             case .lockedByOthers: "Someone else has locked this file on the server."
             case .lockedByApp: "This file is open in an app. Bruma will try again once it is closed."

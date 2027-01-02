@@ -7,7 +7,7 @@ import XCTest
 
 final class TemporaryFilesTests: XCTestCase {
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    private let chunkFolder = chunkUploadIdentifier(forItemWithIdentifier: "ocid", fileSize: 3, modificationDate: Date())
+    private let chunkFolder = chunkUploadIdentifier(forItemWithIdentifier: "ocid", fileSize: 3, modificationDate: Date(), chunkSize: 3)
     private let item = UUID().uuidString
     private let staging = ".nextcloud-download-" + UUID().uuidString
     private let partial = "CFNetworkDownload_1.tmp"
@@ -67,5 +67,21 @@ final class TemporaryFilesTests: XCTestCase {
         XCTAssertNotNil(first)
         first = nil
         XCTAssertEqual(second.oldestStart, later)
+    }
+
+    func testACloneStaysWhileItIsHeldAndNoLonger() throws {
+        let file = directory.appendingPathComponent(partial).appendingPathComponent("file")
+        try Data([1]).write(to: file)
+        let clone = try UploadClone(of: file, in: directory)
+        let folder = clone.url.deletingLastPathComponent()
+
+        removeTemporaryFiles(in: directory, createdBefore: .distantFuture)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: clone.url.path))
+
+        clone.remove()
+        // As a process leaves it which ends while it sends: nobody holds the directory.
+        try make(folder.lastPathComponent)
+        removeTemporaryFiles(in: directory, createdBefore: .distantPast)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
 }

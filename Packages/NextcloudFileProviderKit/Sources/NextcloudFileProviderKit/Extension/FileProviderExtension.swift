@@ -155,7 +155,6 @@ import OSLog
     }
 
     var ignoredFiles: IgnoredFilesMatcher?
-    lazy var ncKitBackground = NKBackground(nkCommonInstance: ncKit.nkCommonInstance)
 
     var syncActions = Set<UUID>()
     var errorActions = Set<UUID>()
@@ -1521,7 +1520,7 @@ import OSLog
         credentialLock.lock()
         defer { credentialLock.unlock() }
 
-        let removedAccountKey: String? = setupLock.withLock {
+        let removed: (key: String, account: Account?)? = setupLock.withLock {
             guard !isInvalidated else {
                 return nil
             }
@@ -1529,13 +1528,21 @@ import OSLog
             setupGeneration += 1
             defer { ncAccount = nil }
             createUploadJournalCleanup.setDatabase(nil)
-            return ncAccount?.ncKitAccount ?? domain.identifier.rawValue
+            return (ncAccount?.ncKitAccount ?? domain.identifier.rawValue, ncAccount)
         }
 
-        guard let removedAccountKey else {
+        guard let removed else {
             logger.error("Not removing the account because the extension was invalidated.")
             return false
         }
+
+        // In this order: signed out first, so that what the session's end cuts off is told apart from what somebody cancels, and the hold last, because lifting it lets held work go, which must find no way to the server.
+        if !erasingSession {
+            runningRequests.signOut()
+        }
+
+        // While `credentialLock` is held no setup can install a session again.
+        forgetLogin(of: removed.account, key: removed.key)
 
         // It belongs to the account, whose successor is to be set up and asked about anew.
         setServerHold(nil)
@@ -1555,8 +1562,20 @@ import OSLog
         }
         let hasNoFailures = keepingFailures
             || failureLog.erase(databaseAt: isUnusable ? nil : MetadataDatabase.databaseLocation(in: databaseDirectory, for: domain.identifier))
-        ncKit.clearAccountErrorState(for: removedAccountKey)
+        ncKit.clearAccountErrorState(for: removed.key)
         return sessionStore.erase() && hasNoFailures
+    }
+
+    /// Takes the password and the cookies of the login out of this process, and the cookies off the disk.
+    private func forgetLogin(of account: Account?, key: String) {
+        ncKit.removeSession(account: key)
+        if let account {
+            NextcloudKit.deleteCookies(user: account.username, serverUrl: account.serverUrl)
+        }
+        // An earlier process may have left cookies, and this one no account.
+        if let user = config.user, let serverUrl = config.serverUrl {
+            NextcloudKit.deleteCookies(user: user, serverUrl: serverUrl)
+        }
     }
 
     /// Save the ignore list for the next launch and use it from now on.
@@ -1821,7 +1840,6 @@ import OSLog
             return error
         }
 
-        // TODO: Record initial creations before their upload, so that startup cleanup keeps their chunks.
         // With a database already in use, as for a new password, an upload can be running.
         if dbManager == nil {
             removeTemporaryFiles(in: database.temporaryDirectory, createdBefore: TemporaryFilesUse.shared.oldestStart)

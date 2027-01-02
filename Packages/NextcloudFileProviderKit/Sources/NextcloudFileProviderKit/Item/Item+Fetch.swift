@@ -59,6 +59,10 @@ public extension Item {
             if cancellation.isCancelled {
                 return .cancelled
             }
+            // Nothing was learned about the file, and the download waits for the sign-in.
+            if source.error.isRefusedLogin {
+                return source.error
+            }
             guard source.error == .success,
                   let file = source.file,
                   file.ocId == itemIdentifier.rawValue,

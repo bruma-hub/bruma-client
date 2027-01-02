@@ -102,7 +102,7 @@ jobs:
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: build/SourcePackages
-          key: packages-${{ hashFiles('Packages/NextcloudFileProviderKit/Package.resolved') }}
+          key: packages-app-${{ hashFiles('app/Package.resolved') }}
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: build/compiled
@@ -127,7 +127,7 @@ jobs:
         run: |
           xcodegen generate --quiet
           resolved=Client.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
-          mkdir -p "$resolved" && cp ../Packages/NextcloudFileProviderKit/Package.resolved "$resolved/"
+          mkdir -p "$resolved" && cp Package.resolved "$resolved/"
           xcodebuild build-for-testing -project Client.xcodeproj -scheme App -destination 'platform=macOS' -derivedDataPath build $BUILD_SETTINGS \
             COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/build/compiled" -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/build/SourcePackages" \
             -onlyUsePackageVersionsFromResolvedFile -only-testing:AppTests CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/app-build.log" 2>&1 || status=$?
@@ -149,6 +149,21 @@ jobs:
           sh "$GITHUB_WORKSPACE/summarize-tests.sh" "$RUNNER_TEMP/app.log"
           grep -qE 'Test run with [1-9][0-9]* tests' "$RUNNER_TEMP/app.log" || { echo 'No test ran.'; exit 1; }
           exit "${status:-0}"
+      # The artwork is not part of the program, so the program has to build without it.
+      - name: Build without the artwork
+        working-directory: app
+        run: |
+          rm -rf Artwork
+          xcodegen generate --quiet
+          resolved=Client.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+          mkdir -p "$resolved" && cp Package.resolved "$resolved/"
+          xcodebuild build -project Client.xcodeproj -scheme App -destination 'platform=macOS' -derivedDataPath build $BUILD_SETTINGS \
+            COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/build/compiled" -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/build/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/app-plain.log" 2>&1 ||
+            { grep -E 'error:|\*\* ' "$RUNNER_TEMP/app-plain.log" | cut -c1-300 | tail -40; exit 1; }
+          sh scripts/check-bundle.sh --unsigned build/Build/Products/Debug/*.app
+          icon=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' build/Build/Products/Debug/*.app/Contents/Info.plist)
+          [ "$icon" = PlaceholderIcon ] || { echo "Without the artwork the app names the icon $icon."; exit 1; }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure()
         with: { name: app-log, path: "${{ runner.temp }}/app*.log", retention-days: 5 }

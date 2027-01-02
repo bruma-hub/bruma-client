@@ -209,10 +209,6 @@ final class MockRemoteInterfaceTests: XCTestCase {
         let remotePath = Self.account.davFilesUrl + "/file.txt"
         let chunkSize = 3
         let uploadId = UUID().uuidString
-        let chunkDirectory = remoteInterface.chunkUploadBaseDirectory
-            .appendingPathComponent(uploadId, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: remoteInterface.chunkUploadBaseDirectory) }
-
         var uploadedChunks = [RemoteFileChunk]()
         let result = await remoteInterface.chunkedUpload(
             localPath: fileUrl.path,
@@ -233,7 +229,7 @@ final class MockRemoteInterfaceTests: XCTestCase {
         XCTAssertNil(result.failure)
         XCTAssertNotNil(result.file)
         XCTAssertEqual(result.file?.size, Int64(data.count))
-        XCTAssertEqual(result.chunksDirectory, chunkDirectory)
+        XCTAssertNil(result.chunksDirectory)
 
         let firstUploadedChunk = try XCTUnwrap(uploadedChunks.first)
         let firstUploadedChunkNameInt = try XCTUnwrap(Int(firstUploadedChunk.fileName))
@@ -244,14 +240,6 @@ final class MockRemoteInterfaceTests: XCTestCase {
         XCTAssertEqual(Int(firstUploadedChunk.size), chunkSize)
         XCTAssertEqual(
             Int(lastUploadedChunk.size), data.count - ((lastUploadedChunkNameInt - 1) * chunkSize)
-        )
-
-        let storedChunkNames = try FileManager.default.contentsOfDirectory(atPath: chunkDirectory.path).sorted()
-        XCTAssertEqual(storedChunkNames, ["1", "2", "3"])
-        XCTAssertEqual(try Data(contentsOf: chunkDirectory.appendingPathComponent("1")).count, chunkSize)
-        XCTAssertEqual(
-            try Data(contentsOf: chunkDirectory.appendingPathComponent("3")).count,
-            data.count - (chunkSize * 2)
         )
     }
 
@@ -276,9 +264,6 @@ final class MockRemoteInterfaceTests: XCTestCase {
         let remoteInterface =
             MockRemoteInterface(account: Self.account, rootItem: MockRemoteItem.rootItem(account: Self.account))
         debugPrint(remoteInterface)
-        let chunkDirectory = remoteInterface.chunkUploadBaseDirectory
-            .appendingPathComponent(uploadUuid, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: remoteInterface.chunkUploadBaseDirectory) }
         remoteInterface.currentChunks = [uploadUuid: previousUploadedChunks]
 
         let remotePath = Self.account.davFilesUrl + "/file.txt"
@@ -312,7 +297,7 @@ final class MockRemoteInterfaceTests: XCTestCase {
         XCTAssertNil(result.failure)
         XCTAssertNotNil(result.file)
         XCTAssertEqual(result.file?.size, Int64(data.count))
-        XCTAssertEqual(result.chunksDirectory, chunkDirectory)
+        XCTAssertNil(result.chunksDirectory)
 
         let firstUploadedChunk = try XCTUnwrap(uploadedChunks.first)
         let firstUploadedChunkNameInt = try XCTUnwrap(Int(firstUploadedChunk.fileName))
@@ -324,52 +309,6 @@ final class MockRemoteInterfaceTests: XCTestCase {
         XCTAssertEqual(Int(firstUploadedChunk.size), chunkSize)
         XCTAssertEqual(
             Int(lastUploadedChunk.size), data.count - ((lastUploadedChunkNameInt - 1) * chunkSize)
-        )
-
-        let storedChunkNames = try FileManager.default.contentsOfDirectory(atPath: chunkDirectory.path).sorted()
-        XCTAssertEqual(storedChunkNames, ["2", "3"])
-    }
-
-    func testChunkedUploadsOfSameItemInSeparateInstancesDoNotShareChunkFiles() async throws {
-        let fileUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data(repeating: 1, count: 8).write(to: fileUrl)
-        defer { try? FileManager.default.removeItem(at: fileUrl) }
-
-        let uploadId = UUID().uuidString
-        let first = MockRemoteInterface(account: Self.account, rootItem: MockRemoteItem.rootItem(account: Self.account))
-        let second = MockRemoteInterface(account: Self.account, rootItem: MockRemoteItem.rootItem(account: Self.account))
-        defer {
-            try? FileManager.default.removeItem(at: first.chunkUploadBaseDirectory)
-            try? FileManager.default.removeItem(at: second.chunkUploadBaseDirectory)
-        }
-
-        func upload(with remoteInterface: MockRemoteInterface) async -> URL? {
-            await remoteInterface.chunkedUpload(
-                localPath: fileUrl.path,
-                remotePath: Self.account.davFilesUrl + "/file.txt",
-                remoteChunkStoreFolderName: uploadId,
-                chunkSize: 3,
-                remainingChunks: [],
-                creationDate: .init(),
-                modificationDate: .init(),
-                account: Self.account,
-                options: .init(),
-                log: FileProviderLogMock()
-            ).chunksDirectory
-        }
-
-        let firstUpload = await upload(with: first)
-        let secondUpload = await upload(with: second)
-        let firstDirectory = try XCTUnwrap(firstUpload)
-        let secondDirectory = try XCTUnwrap(secondUpload)
-        XCTAssertNotEqual(firstDirectory, secondDirectory)
-
-        try first.removeLocalChunks(remoteChunkStoreFolderName: uploadId)
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: firstDirectory.path))
-        XCTAssertEqual(
-            try FileManager.default.contentsOfDirectory(atPath: secondDirectory.path).sorted(),
-            ["1", "2", "3"]
         )
     }
 

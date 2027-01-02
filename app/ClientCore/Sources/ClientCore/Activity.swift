@@ -25,6 +25,8 @@ public struct AccountActivity: Sendable {
     public var isPasswordUnsaved = false
     public var databaseProblem: DatabaseProblem?
     public var databaseLosses: DatabaseProblem.Losses?
+    /// This build can update itself, which is what a database made by a newer version waits for.
+    public var canCheckForUpdates = false
     /// macOS has not read the folder again.
     public var isAwaitingImport = false
     public var hasAskedMacOS = false
@@ -47,6 +49,7 @@ public enum ActivityAction: Hashable, Sendable {
     case showNextQuestions
     case signIn
     case reviewTerms
+    case checkForUpdates
     case reportProblem
 }
 
@@ -175,7 +178,13 @@ public struct ActivityRow: Identifiable, Hashable, Sendable {
         let problemsByItem = Dictionary(problems.compactMap { problem in problem.itemIdentifier.map { ($0, problem) } }) { first, _ in first }
 
         var rows: [ActivityRow] = []
-        if let problem = account.databaseProblem { rows.append(row(for: problem, in: account)) }
+        if let problem = account.databaseProblem {
+            var row = row(for: problem, in: account)
+            if problem.kind == .newerVersion, account.canCheckForUpdates {
+                row.buttons.insert(ActivityButton(title: "Check for Updates…", action: .checkForUpdates), at: 0)
+            }
+            rows.append(row)
+        }
         if let losses = account.databaseLosses {
             let lost = losses.phrases.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
             var row = ActivityRow(

@@ -23,14 +23,6 @@ func chunkedUploadRemotePathComponents(from remotePath: String) -> (serverUrl: S
     )
 }
 
-/// A failed chunk is taken for a full disk only if this Mac has almost no room.
-func chunkWriteFailure(_ error: NKError, freeBytes: Int64?) -> NKError {
-    guard [-2, -3, -4].contains(error.errorCode) else { return error }
-    // Less than two of the buffers in which a chunk is written.
-    let isFull = freeBytes.map { $0 < 2_000_000 } ?? false
-    return NKError(errorCode: error.errorCode, errorDescription: error.errorDescription, kind: isFull ? .localStorageFull : .unknown)
-}
-
 extension NextcloudKit: RemoteInterface {
     public func setDelegate(_ delegate: any NextcloudKitDelegate) {
         setup(delegate: delegate)
@@ -128,7 +120,7 @@ extension NextcloudKit: RemoteInterface {
         localPath: String,
         remotePath: String,
         remoteChunkStoreFolderName: String = UUID().uuidString,
-        localDirectory: URL = FileManager.default.temporaryDirectory,
+        localDirectory _: URL = FileManager.default.temporaryDirectory,
         chunkSize: Int,
         remainingChunks: [RemoteFileChunk],
         creationDate: Date? = nil,
@@ -209,24 +201,11 @@ extension NextcloudKit: RemoteInterface {
         let localUrl = URL(fileURLWithPath: localPath)
 
         let fm = FileManager.default
-        let chunksOutputDirectoryUrl =
-            localDirectory.appendingPathComponent(remoteChunkStoreFolderName)
-        do {
-            try fm.createDirectory(at: chunksOutputDirectoryUrl, withIntermediateDirectories: true)
-        } catch {
-            logger.error(
-                """
-                Could not create temporary directory for chunked files: \(error)
-                """
-            )
-            return ("", nil, nil, .other(NKError(error: error)))
-        }
 
         var directory = localUrl.deletingLastPathComponent().path
         if directory.last == "/" {
             directory.removeLast()
         }
-        let fileChunksOutputDirectory = chunksOutputDirectoryUrl.path
         let fileName = localUrl.lastPathComponent
         let destinationFileName = remotePathComponents.destinationFileName
         let serverUrl = remotePathComponents.serverUrl
@@ -236,7 +215,6 @@ extension NextcloudKit: RemoteInterface {
             """
             Beginning chunked upload of: \(localPath)
                 directory: \(directory)
-                fileChunksOutputDirectory: \(fileChunksOutputDirectory)
                 fileName: \(fileName)
                 destinationFileName: \(destinationFileName)
                 date: \(modificationDate?.debugDescription ?? "")
@@ -253,7 +231,6 @@ extension NextcloudKit: RemoteInterface {
         do {
             let (ncKitAccount, file) = try await uploadChunkAsync(
                 directory: directory,
-                fileChunksOutputDirectory: fileChunksOutputDirectory,
                 fileName: fileName,
                 destinationFileName: destinationFileName,
                 date: modificationDate,
@@ -281,7 +258,8 @@ extension NextcloudKit: RemoteInterface {
                     let chunk = RemoteFileChunk(ncKitChunk: uploadedChunk, remoteChunkStoreFolderName: remoteChunkStoreFolderName)
                     chunkUploadCompleteHandler(chunk)
                 },
-                assembling: { assembling = true }
+                assembling: { assembling = true },
+                readsChunksFromSource: true
             )
 
             // The answer to the assembly only repeats the local size, and chunks sent earlier are only taken to be there still.
@@ -290,16 +268,14 @@ extension NextcloudKit: RemoteInterface {
                 let sentSize = try? fm.attributesOfItem(atPath: localPath)[.size] as? Int64
                 if let stored, stored.etag == file.etag, stored.size != sentSize {
                     logger.error("The server assembled a file of another size than the one which was sent.")
-                    return (ncKitAccount, nil, chunksOutputDirectoryUrl, .other(.invalidResponseError))
+                    return (ncKitAccount, nil, nil, .other(.invalidResponseError))
                 }
             }
 
-            return (ncKitAccount, file, chunksOutputDirectoryUrl, nil)
+            return (ncKitAccount, file, nil, nil)
         } catch is CancellationError {
-            return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, .other(NKError(error: URLError(.cancelled))))
-        } catch let thrown as NKError {
-            let freeBytes = (try? fm.attributesOfFileSystem(forPath: fileChunksOutputDirectory))?[.systemFreeSize] as? Int64
-            let error = chunkWriteFailure(thrown, freeBytes: freeBytes)
+            return (account.ncKitAccount, nil, nil, .other(NKError(error: URLError(.cancelled))))
+        } catch let error as NKError {
             if error == .errorChunkCreateFolder,
                let condition = uploadOptions.customHeader?["If"],
                !Task.isCancelled,
@@ -314,7 +290,7 @@ extension NextcloudKit: RemoteInterface {
                     taskHandler: taskHandler
                 )
                 if probe.error.isPreconditionFailedError || probe.error.isLockedError || probe.error.isNotFoundError || probe.error.isCancelledError {
-                    return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, .other(probe.error))
+                    return (account.ncKitAccount, nil, nil, .other(probe.error))
                 }
             }
             // The folder of the chunks is asked for once more, to learn why it was refused.
@@ -333,28 +309,21 @@ extension NextcloudKit: RemoteInterface {
                 ).error
                 // It exists, or can be created after all, or the folder above it is gone, which is looked into.
                 if refusal != .success, ![404, 405, 409].contains(refusal.errorCode) {
-                    return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, .other(refusal))
+                    return (account.ncKitAccount, nil, nil, .other(refusal))
                 }
             }
             let failure: UploadFailure = (!overwrite || destinationEtag != nil) && assembling && error.isPreconditionFailedError
                 ? .destinationCollision(error)
                 : .other(error)
-            return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, failure)
+            return (account.ncKitAccount, nil, nil, failure)
         } catch {
-            return (account.ncKitAccount, nil, chunksOutputDirectoryUrl, .other(.urlError))
+            return (account.ncKitAccount, nil, nil, .other(.urlError))
         }
     }
 
     public func isUploadFolderGone(_ remoteChunkStoreFolderName: String, of account: Account) async -> Bool {
         let folder = "\(account.serverUrl)/remote.php/dav/uploads/\(account.id)/\(remoteChunkStoreFolderName)"
         return await enumerate(remotePath: folder, depth: .target, account: account, options: .init(timeout: 60)).error.errorCode == 404
-    }
-
-    public func removeLocalChunk(
-        remoteChunkStoreFolderName: String, fileName: String, in localDirectory: URL = FileManager.default.temporaryDirectory
-    ) {
-        let chunksDirectory = localDirectory.appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
-        try? FileManager.default.removeItem(at: chunksDirectory.appendingPathComponent(fileName))
     }
 
     public func removeLocalChunks(
@@ -403,7 +372,8 @@ extension NextcloudKit: RemoteInterface {
     ) async -> (
         account: String, files: [NKFile], data: AFDataResponse<Data>?, error: NKError
     ) {
-        await withCheckedContinuation { continuation in
+        let options = options.forRequest
+        return await withCheckedContinuation { continuation in
             readFileOrFolder(
                 serverUrlFileName: remotePath,
                 depth: depth.rawValue,
@@ -509,11 +479,12 @@ extension NextcloudKit: RemoteInterface {
         sessionKey: String,
         options: NKRequestOptions = .init()
     ) async -> AuthenticationAttemptResultState {
+        // The kind of the folder tells that this is the files root.
         let (_, files, response, error) = await readFileOrFolderAsync(
             serverUrlFileName: account.davFilesUrl + "/",
             depth: EnumerateDepth.target.rawValue,
             account: sessionKey,
-            options: options
+            options: NKRequestOptions(createProperties: [.resourcetype], checkInterceptor: options.checkInterceptor).forRequest
         )
 
         guard error == .success else {

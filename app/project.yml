@@ -20,6 +20,8 @@ packages:
   ClientCore: { path: ClientCore }
   # The engine's own dependency, named here only so that the app can embed its dynamic library.
   Realm: { url: https://github.com/realm/realm-swift.git, from: "20.0.5" }
+  # Updates. Its pin is in Package.resolved, beside the engine's.
+  Sparkle: { url: https://github.com/sparkle-project/Sparkle, exactVersion: "2.11.2" }
 schemes:
   App:
     build:
@@ -32,7 +34,10 @@ targets:
   App:
     type: application
     platform: macOS
-    sources: [App]
+    sources:
+      - App
+      # Bruma's artwork, which the program does not need. See Artwork/NOTICE.md.
+      - { path: Artwork, optional: true, excludes: [NOTICE.md, Icon.xcconfig] }
     dependencies:
       - target: FileProvider
       - target: FileProviderUI
@@ -40,11 +45,16 @@ targets:
       - { package: NextcloudFileProviderKit, product: NextcloudFileProviderXPC }
       # The extension loads it from the app's Frameworks folder, and Xcode does not embed it there by itself.
       - { package: Realm, product: RealmSwift, link: false, embed: true }
+      - package: Sparkle
+    postBuildScripts:
+      - name: Sign the updater's helpers
+        script: sh "$SRCROOT/scripts/sign-updater.sh"
+        basedOnDependencyAnalysis: false
     settings:
       PRODUCT_NAME: $(CLIENT_NAME)
       PRODUCT_BUNDLE_IDENTIFIER: $(CLIENT_BUNDLE_IDENTIFIER)
-      # The catalog has no icon or accent color yet.
-      ASSETCATALOG_COMPILER_APPICON_NAME: ""
+      ASSETCATALOG_COMPILER_APPICON_NAME: $(CLIENT_APP_ICON)
+      # The catalog has no accent color.
       ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: ""
     info:
       path: Generated/App-Info.plist
@@ -54,6 +64,19 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSHumanReadableCopyright: © 2026–2027 Bruma project
         LSUIElement: true
+        SUFeedURL: $(CLIENT_UPDATE_FEED)
+        SUPublicEDKey: $(CLIENT_UPDATE_KEY)
+        # The app is sandboxed, so a service of the updater installs.
+        SUEnableInstallerLauncherService: true
+        # Nothing about this Mac goes with a check, and nothing is installed without being asked.
+        SUEnableSystemProfiling: false
+        SUAllowsAutomaticUpdates: false
+        # The list of versions and the download are signed, and checked before anything is opened.
+        SURequireSignedFeed: true
+        SUVerifyUpdateBeforeExtraction: true
+        # Never: otherwise a feed or an image without this key's signature is accepted after a while, on the certificate alone.
+        SUSignedFeedFailureExpirationInterval: 0
+        SURequireFeedBundleIdentifier: true
         ClientAppGroup: $(CLIENT_APP_GROUP)
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         UTExportedTypeDeclarations:
@@ -69,6 +92,10 @@ targets:
         com.apple.security.application-groups: [$(CLIENT_APP_GROUP)]
         # "Save a Copy…" writes where the user chooses in the save panel.
         com.apple.security.files.user-selected.read-write: true
+        # The updater's installer runs outside the sandbox.
+        com.apple.security.temporary-exception.mach-lookup.global-name:
+          - $(PRODUCT_BUNDLE_IDENTIFIER)-spks
+          - $(PRODUCT_BUNDLE_IDENTIFIER)-spki
   FileProvider:
     type: app-extension
     platform: macOS
@@ -224,6 +251,7 @@ targets:
       - App/ReportModel.swift
       - App/ShareNotifier.swift
       - App/SystemSleep.swift
+      - App/Updates.swift
       - App/Views/RemovalResultView.swift
       - ShareUI/ShareModel.swift
     dependencies:

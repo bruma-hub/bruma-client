@@ -1,5 +1,5 @@
 {
-  "originHash" : "d6a2227ef3447747eceda81c52c0efc9d90d8907e028c2086eb9674326f56486",
+  "originHash" : "f27fe9e8e0928ecbbe89b879fca3f388d81b3bc865346315a642d6ec7f74bc96",
   "pins" : [
     {
       "identity" : "alamofire",
@@ -40,10 +40,9 @@
     {
       "identity" : "nextcloudkit",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/nextcloud/NextcloudKit",
+      "location" : "https://github.com/bruma-hub/NextcloudKit",
       "state" : {
-        "revision" : "45a88d5291b6dbbb056aa47a0ccf1166ed2170c7",
-        "version" : "7.8.3"
+        "revision" : "bc253831548004f5a9e224bded8e3cf700cd927b"
       }
     },
     {

@@ -1,0 +1,2 @@
+// Present only beside the artwork: Identity.xcconfig includes it if it is there, and uses a placeholder otherwise.
+CLIENT_APP_ICON = AppIcon

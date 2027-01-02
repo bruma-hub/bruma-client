@@ -360,9 +360,6 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
                 XCTAssertTrue(cancelled, "Cancellation must reach the create operation")
             }
             remoteInterface.chunkUploadCompletedChunkCount = 1
-            let chunkDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            remoteInterface.chunkUploadDirectory = chunkDirectory
-            defer { try? FileManager.default.removeItem(at: chunkDirectory) }
             let fileUrl = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
             try data.write(to: fileUrl)
             defer { try? FileManager.default.removeItem(at: fileUrl) }
@@ -397,18 +394,12 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
                 try XCTUnwrap(Self.dbManager.remoteFileChunks(uploadId: uploadId))
             }
             XCTAssertEqual(remainingChunks.map(\.fileName).sorted(), isChunked ? ["2", "3"] : [])
-            for chunk in remainingChunks {
-                XCTAssertTrue(FileManager.default.fileExists(atPath: chunkDirectory.appendingPathComponent(chunk.fileName).path))
-            }
         }
     }
 
     func testCancellationDuringSuccessfulChunkAssemblyPersistsCreatedItem() async throws {
         let remoteInterface = MockRemoteInterface(account: Self.account, rootItem: rootItem)
         let progress = Progress()
-        let chunksDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        remoteInterface.chunkUploadDirectory = chunksDirectory
-        defer { try? FileManager.default.removeItem(at: chunksDirectory) }
         remoteInterface.chunkAssemblyHandler = {
             progress.cancel()
             let cancelled = await waitForCancellation()
@@ -447,7 +438,6 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         XCTAssertNil(stored.sessionError)
         XCTAssertEqual(remote.data, contents)
         XCTAssertEqual(remoteInterface.uploadOperationCount, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: chunksDirectory.path))
         XCTAssertTrue(try XCTUnwrap(Self.dbManager.remoteChunkStoreFolderNames()).isEmpty)
     }
 
@@ -1848,6 +1838,7 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
             forItemWithIdentifier: illegalChunkUploadId,
             fileSize: Int64(tempData.count),
             modificationDate: modificationDate,
+            chunkSize: 3,
             version: (remotePath, checksum)
         )
         XCTAssertTrue(

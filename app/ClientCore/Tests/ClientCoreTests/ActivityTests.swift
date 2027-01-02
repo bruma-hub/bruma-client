@@ -338,6 +338,20 @@ struct ActivityTests {
         #expect(buttons.filter { $0.confirmation != nil }.count == confirmed)
     }
 
+    @Test(arguments: [false, true])
+    func aNewerDatabaseOffersTheUpdateOnlyWhereThereIsOne(canCheck: Bool) throws {
+        let row = try #require(rows {
+            $0.databaseProblem = DatabaseProblem(kind: .newerVersion)
+            $0.canCheckForUpdates = canCheck
+        }.first)
+        #expect(row.buttons.map(\.title) == (canCheck ? ["Check for Updates…"] : []) + ["Rebuild", "Not Now"])
+        let missing = try #require(rows {
+            $0.databaseProblem = DatabaseProblem(kind: .missing)
+            $0.canCheckForUpdates = canCheck
+        }.first)
+        #expect(missing.buttons.map(\.title) == ["Rebuild", "Not Now"])
+    }
+
     @Test func lossesStayUntilDismissed() throws {
         let row = try #require(rows { $0.databaseLosses = .init(items: 2, failures: 1) }.first)
         #expect(row.section == .needsAttention)

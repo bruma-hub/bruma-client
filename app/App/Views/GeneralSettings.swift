@@ -9,6 +9,7 @@ struct GeneralSettings: View {
     @Binding var deletionWarning: DeletionWarning
     let login: LoginItem
     @Binding var showsMenuBar: Bool
+    let updates: Updates
 
     @State private var drag = SliderDrag<DeletionWarning>()
 
@@ -36,6 +37,14 @@ struct GeneralSettings: View {
                 Toggle("Show in menu bar", isOn: $showsMenuBar)
                     .toggleStyle(.switch)
             }
+            if updates.isAvailable {
+                Section {
+                    Toggle("Check for updates automatically", isOn: Binding(get: { updates.checksAutomatically }, set: { updates.checksAutomatically = $0 }))
+                        .toggleStyle(.switch)
+                } footer: {
+                    Text("A check asks GitHub for the newest version. GitHub sees your IP address, your preferred language and the versions of Bruma and its updater. Nothing about your files or accounts is sent.")
+                }
+            }
             Section {
                 LabeledContent("Warn when deleting more than", value: shown.title)
                 Slider(value: stop, in: 0 ... Double(Self.stops.count - 1), step: 1) {
@@ -61,8 +70,14 @@ struct GeneralSettings: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { login.refresh() }
+        .onAppear {
+            login.refresh()
+            updates.refresh()
+        }
         // Back from System Settings, where it can have been changed.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in login.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            login.refresh()
+            updates.refresh()
+        }
     }
 }

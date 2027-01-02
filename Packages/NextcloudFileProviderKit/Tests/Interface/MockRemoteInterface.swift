@@ -599,21 +599,12 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
     public var thumbnailError: NKError?
     public var capabilitiesHandler: (@Sendable (Account, @Sendable @escaping (URLSessionTask) -> Void) async -> Void)?
 
-    /// Overrides the directory where chunked uploads create their local chunk files.
-    public var chunkUploadDirectory: URL?
-
-    /// Parent of the default local chunk directories, unique per instance so parallel tests never share chunk files.
+    /// Parent of the chunk directories which an earlier version would have left, unique per instance.
     public let chunkUploadBaseDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
 
-    /// Where the last upload in chunks was told to put them. The mock keeps its own directories.
-    public var lastChunkLocalDirectory: URL?
-
-    /// Maps chunk upload identifiers to the directories used for their local chunk files.
+    /// Maps chunk upload identifiers to directories of chunk files left by an earlier version. The mock writes none.
     public var chunkUploadDirectories: [String: URL] = [:]
-
-    /// When `false`, chunked uploads return no directory so cleanup uses `removeLocalChunks`.
-    public var returnsChunkUploadDirectory = true
 
     /// When set, local chunk removal fails with this error.
     public var removeLocalChunksError: (any Error)?
@@ -1065,11 +1056,11 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         return (account.ncKitAccount, identifier, etag, responseDate, size, nil, .success)
     }
 
-    public func chunkedUpload(
+    open func chunkedUpload(
         localPath: String,
         remotePath: String,
         remoteChunkStoreFolderName: String,
-        localDirectory: URL = FileManager.default.temporaryDirectory,
+        localDirectory _: URL = FileManager.default.temporaryDirectory,
         chunkSize: Int,
         remainingChunks: [RemoteFileChunk],
         creationDate: Date?,
@@ -1094,7 +1085,6 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         failure: UploadFailure?
     ) {
         chunkUploadOperationCount += 1
-        lastChunkLocalDirectory = localDirectory
         lastChunkedUploadOverwrite = overwrite
         lastChunkedUploadDestinationEtag = destinationEtag
         lastChunkUploadChecksumHeader = options.customHeader?["OC-Checksum"]
@@ -1115,14 +1105,8 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
             return (account.ncKitAccount, nil, nil, .other(chunkPreparationError))
         }
 
-        // Create the local chunk directory used by the production adapter and populate it below.
-        let fm = FileManager.default
-        let tempDirectoryUrl = chunkUploadDirectory ?? chunkUploadBaseDirectory
-            .appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
-        chunkUploadDirectories[remoteChunkStoreFolderName] = tempDirectoryUrl
-        try! fm.createDirectory(atPath: tempDirectoryUrl.path, withIntermediateDirectories: true)
-
         // Access local file and gather metadata
+        // Like the production adapter, it reads the chunks from the file and writes none.
         let localFileData = try! Data(contentsOf: URL(fileURLWithPath: localPath))
         let fileSize = localFileData.count
 
@@ -1142,24 +1126,13 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         let totalChunks = preexistingChunks + newChunks
         currentChunks[remoteChunkStoreFolderName] = totalChunks
 
-        for chunk in newChunks {
-            guard let chunkNumber = Int(chunk.fileName), chunkNumber > 0 else { continue }
-
-            let startIndex = (chunkNumber - 1) * chunkSize
-            let endIndex = min(startIndex + Int(chunk.size), localFileData.count)
-            guard startIndex < endIndex else { continue }
-
-            let chunkData = localFileData.subdata(in: startIndex ..< endIndex)
-            try! chunkData.write(to: tempDirectoryUrl.appendingPathComponent(chunk.fileName))
-        }
-
         chunkUploadStartHandler(newChunks)
 
         if let chunkTransferError {
             return (
                 account.ncKitAccount,
                 nil,
-                returnsChunkUploadDirectory ? tempDirectoryUrl : nil,
+                nil,
                 .other(chunkTransferError)
             )
         }
@@ -1175,7 +1148,7 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
                 return (
                     account.ncKitAccount,
                     nil,
-                    returnsChunkUploadDirectory ? tempDirectoryUrl : nil,
+                    nil,
                     .other(error as? NKError ?? NKError(error: error))
                 )
             }
@@ -1186,7 +1159,7 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
             return (
                 account.ncKitAccount,
                 nil,
-                returnsChunkUploadDirectory ? tempDirectoryUrl : nil,
+                nil,
                 .destinationCollision(NKError(statusCode: 412, fallbackDescription: "Precondition Failed"))
             )
         }
@@ -1241,17 +1214,9 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         return (
             account.ncKitAccount,
             file,
-            returnsChunkUploadDirectory ? tempDirectoryUrl : nil,
+            nil,
             failure
         )
-    }
-
-    public func removeLocalChunk(
-        remoteChunkStoreFolderName: String, fileName: String, in _: URL = FileManager.default.temporaryDirectory
-    ) {
-        let chunksDirectory = chunkUploadDirectories[remoteChunkStoreFolderName]
-            ?? chunkUploadBaseDirectory.appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
-        try? FileManager.default.removeItem(at: chunksDirectory.appendingPathComponent(fileName))
     }
 
     public func removeLocalChunks(

@@ -3,6 +3,7 @@
 
 import FileProvider
 import NextcloudFileProviderXPC
+import NextcloudKit
 
 extension FileProviderExtension: ClientCommunicationProtocol {
     public func hasDirtyUserData(completionHandler: ((Bool) -> Void)?) {
@@ -59,14 +60,15 @@ extension FileProviderExtension: ClientCommunicationProtocol {
         logger.info("Received request to forget the password and the session, keeping what is listed.")
         // The app removes the folder once it has the answer, so nothing may be downloading by then.
         runningRequests.close()
-        if let account = ncKitAccount, let session = ncKit.nkCommonInstance.nksessions.session(forAccount: account) {
-            session.sessionData.cancelAllRequests()
-            session.sessionDataNoCache.cancelAllRequests()
-        }
+        let jar = ncKitAccount.flatMap { ncKit.nkCommonInstance.nksessions.session(forAccount: $0) }?.sessionData.session.configuration.httpCookieStorage
         // Deleted at once, whether or not the requests end.
         let forgotten = removeAccount(erasingSession: true, keepingFailures: true)
         nonisolated(unsafe) let answer = completionHandler
-        runningRequests.whenEnded { answer?(forgotten) }
+        runningRequests.whenEnded {
+            // A request which was still ending can have stored what its answer set.
+            NextcloudKit.deleteCookies(in: jar)
+            answer?(forgotten)
+        }
     }
 
     public func getRecentTransfers(completionHandler: (@Sendable (TransferRecordList?) -> Void)?) {

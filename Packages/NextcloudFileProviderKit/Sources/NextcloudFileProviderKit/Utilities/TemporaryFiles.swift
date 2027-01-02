@@ -55,12 +55,19 @@ final class TemporaryFilesUse: Sendable {
     }
 }
 
-/// Deletes what an earlier process left: with `everything` all of it, else the downloads, named as this engine and NextcloudKit name them.
-/// A directory stays while anything in it is not older than `date`.
+/// Deletes what an earlier process left: with `everything` all of it, else the downloads, named as this engine and NextcloudKit
+/// name them. A directory stays while anything in it is not older than `date`. A clone of an upload, which has the dates of
+/// its file, is deleted whenever no upload holds it.
 func removeTemporaryFiles(in directory: URL, createdBefore date: Date, everything: Bool = false) {
     let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.creationDateKey])) ?? []
     for item in items {
         let name = item.lastPathComponent
+        if name.hasPrefix(UploadClone.directoryPrefix) {
+            if !UploadClone.isHeld(item) {
+                try? FileManager.default.removeItem(at: item)
+            }
+            continue
+        }
         let isDownload = UUID(uuidString: name) != nil || name.hasPrefix(".nextcloud-download-")
         guard name != TemporaryFilesUse.marksName, everything || isDownload, isWhole(item, createdBefore: date) else { continue }
         try? FileManager.default.removeItem(at: item)

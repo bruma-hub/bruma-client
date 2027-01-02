@@ -27,10 +27,32 @@ extension NKRequestOptions {
 
     /// Replace all custom headers and keep the remaining request options.
     func withUploadHeaders(_ headers: [String: String]) -> NKRequestOptions {
+        copy(customHeader: headers, removeProperties: removeProperties, queue: queue)
+    }
+
+    /// Properties of a file which nothing reads. Read one and it has to leave this list, else it arrives as a default value.
+    private static var unreadProperties: [NKProperties] { [
+        .displayname, .downloadLimit, .downloadURL, .datafingerprint, .quotausedbytes, .favorite, .commentsunread,
+        .richworkspace, .note, .systemtags, .filemetadatasize, .filemetadatagps, .metadataphotosexif, .metadataphotosgps,
+        .metadataphotosoriginaldatetime, .metadataphotoplace, .metadataphotossize, .metadatafileslivephoto, .hidden,
+        .sharepermissionscollaboration, .sharepermissionscloudmesh
+    ] }
+
+    /// For a request whose callbacks have to arrive in the order in which NextcloudKit queues them.
+    var inOrder: NKRequestOptions {
+        copy(customHeader: customHeader, removeProperties: removeProperties, queue: DispatchQueue(label: "com.nextcloud.desktopclient.NextcloudKit.callbacks", target: queue))
+    }
+
+    /// These options as a request is sent: asking only for what is read, unless the caller named the properties.
+    var forRequest: NKRequestOptions {
+        copy(customHeader: customHeader, removeProperties: createProperties == nil ? Self.unreadProperties : removeProperties, queue: queue)
+    }
+
+    private func copy(customHeader: [String: String]?, removeProperties: [NKProperties], queue: DispatchQueue) -> NKRequestOptions {
         NKRequestOptions(
             endpoint: endpoint,
             version: version,
-            customHeader: headers,
+            customHeader: customHeader,
             customUserAgent: customUserAgent,
             contentType: contentType,
             e2eToken: e2eToken,

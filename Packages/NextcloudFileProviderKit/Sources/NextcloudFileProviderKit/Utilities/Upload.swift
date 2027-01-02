@@ -49,14 +49,25 @@ func chunkUploadIdentifierPrefix(forItemWithIdentifier itemIdentifier: String) -
     return encodedIdentifier + "_"
 }
 
+/// The item of an upload identifier, or `nil` if it does not begin with the prefix of one.
+func itemIdentifier(ofChunkUpload uploadIdentifier: String) -> String? {
+    guard let separator = uploadIdentifier.firstIndex(of: "_") else { return nil }
+    let hex = Array(uploadIdentifier[..<separator].utf8)
+    guard !hex.isEmpty, hex.count.isMultiple(of: 2) else { return nil }
+    let bytes = stride(from: 0, to: hex.count, by: 2).compactMap { UInt8(String(decoding: hex[$0 ..< $0 + 2], as: UTF8.self), radix: 16) }
+    return bytes.count * 2 == hex.count ? String(bytes: bytes, encoding: .utf8) : nil
+}
+
 /// Derives the identifier for a chunked upload's server folder and local `RemoteFileChunk` records.
 ///
+/// A chunk's number stands for its bytes only for one chunk size, so an upload begun with another one starts over.
 /// The checksum distinguishes equal-size edits within the same second. The server also remembers
 /// the destination of an upload folder. Without a modification date each attempt gets a fresh ID.
 func chunkUploadIdentifier(
     forItemWithIdentifier itemIdentifier: String,
     fileSize: Int64,
     modificationDate: Date?,
+    chunkSize: Int,
     version: (destination: String, checksum: String)? = nil
 ) -> String {
     let prefix = chunkUploadIdentifierPrefix(forItemWithIdentifier: itemIdentifier)
@@ -66,7 +77,7 @@ func chunkUploadIdentifier(
     }
 
     let mtimeSeconds = Int64(modificationDate.timeIntervalSince1970.rounded())
-    let contentIdentifier = "\(prefix)\(fileSize)_\(mtimeSeconds)"
+    let contentIdentifier = "\(prefix)\(fileSize)_\(mtimeSeconds)_\(chunkSize)"
     guard let version else { return contentIdentifier }
 
     let identity = Data("\(version.destination)\0\(version.checksum)".utf8)
@@ -205,12 +216,67 @@ private func performUpload(
         return (nil, nil, nil, nil, .other(NKError(error: URLError(.cancelled))), nil)
     }
 
-    let fileSize =
-        (try? FileManager.default.attributesOfItem(atPath: localFilePath)[.size] as? Int64) ?? 0
+    func byteCount(ofFileAt path: String) -> Int64 {
+        (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
+    }
+
+    let chunkSize = await {
+        if let chunkSize {
+            uploadLogger.info("Using provided chunkSize: \(chunkSize)")
+            return chunkSize
+        }
+
+        let (_, capabilities, _, error) = await remoteInterface.currentCapabilities(account: account)
+
+        guard error == .success,
+              let capabilities,
+              let serverChunkSize = capabilities.files?.chunkedUpload?.maxChunkSize,
+              serverChunkSize > 0
+        else {
+            uploadLogger.info(
+                """
+                Received nil capabilities data.
+                    Received error: \(error.errorDescription)
+                    Capabilities nil: \(capabilities == nil ? "YES" : "NO")
+                    (if capabilities are not nil the server may just not provide chunk size data).
+                    Using default file chunk size: \(defaultFileChunkSize)
+                """
+            )
+            return defaultFileChunkSize
+        }
+        uploadLogger.info(
+            """
+            Received file chunk size from server: \(serverChunkSize)
+            """
+        )
+        return Int(serverChunkSize)
+    }()
+
+    guard !cancellation.isCancelled, !Task.isCancelled else {
+        return (nil, nil, nil, nil, .other(NKError(error: URLError(.cancelled))), nil)
+    }
+
+    // Before anything reads the file, so that its size, its checksum and its chunks are all of the clone.
+    var clone: UploadClone?
+    defer { clone?.remove() }
+    if byteCount(ofFileAt: localFilePath) > chunkSize {
+        do {
+            clone = try UploadClone(of: URL(fileURLWithPath: localFilePath), in: dbManager.temporaryDirectory)
+        } catch {
+            uploadLogger.error("Could not set the file aside for its upload.", [.error: error, .url: remotePath])
+            return (nil, nil, nil, nil, .other((error as? NKError) ?? NKError(error: error)), nil)
+        }
+    }
+    let contentsPath = clone?.url.path ?? localFilePath
+    let fileSize = byteCount(ofFileAt: contentsPath)
 
     let createChecksum: String?
     do {
-        createChecksum = creatingNewFile ? try CreateUploadChecksum.header(forFileAt: localFilePath, cancellation: cancellation) : nil
+        createChecksum = creatingNewFile ? try CreateUploadChecksum.header(forFileAt: contentsPath, cancellation: cancellation) : nil
+        // The caller measured the file before it was set aside, and what it records must be what is sent.
+        if let editChecksum, try CreateUploadChecksum.header(forFileAt: contentsPath, cancellation: cancellation) != editChecksum {
+            return (nil, nil, nil, nil, .other(.changedWhileRead), nil)
+        }
     } catch where cancellation.isCancelled || Task.isCancelled {
         return (nil, nil, nil, nil, .other(.cancelled), nil)
     } catch {
@@ -372,38 +438,6 @@ private func performUpload(
         }
     }
 
-    let chunkSize = await {
-        if let chunkSize {
-            uploadLogger.info("Using provided chunkSize: \(chunkSize)")
-            return chunkSize
-        }
-
-        let (_, capabilities, _, error) = await remoteInterface.currentCapabilities(account: account)
-
-        guard error == .success,
-              let capabilities,
-              let serverChunkSize = capabilities.files?.chunkedUpload?.maxChunkSize,
-              serverChunkSize > 0
-        else {
-            uploadLogger.info(
-                """
-                Received nil capabilities data.
-                    Received error: \(error.errorDescription)
-                    Capabilities nil: \(capabilities == nil ? "YES" : "NO")
-                    (if capabilities are not nil the server may just not provide chunk size data).
-                    Using default file chunk size: \(defaultFileChunkSize)
-                """
-            )
-            return defaultFileChunkSize
-        }
-        uploadLogger.info(
-            """
-            Received file chunk size from server: \(serverChunkSize)
-            """
-        )
-        return Int(serverChunkSize)
-    }()
-
     guard !cancellation.isCancelled, !Task.isCancelled else {
         return (nil, nil, nil, nil, .other(NKError(error: URLError(.cancelled))), nil)
     }
@@ -439,13 +473,16 @@ private func performUpload(
 
     // Only the direct PUT or final assembly MOVE can change the destination.
     func startDestinationWrite() throws -> String? {
+        // The request announces `fileSize`, and its body is read only now.
+        guard byteCount(ofFileAt: contentsPath) == fileSize else { throw NKError.changedWhileRead }
         createAttempt = try recordCreateAttempt()
         guard !cancellation.isCancelled, !Task.isCancelled else { throw NKError.cancelled }
         try destinationWriteStartHandler()
         return createChecksum ?? editChecksum
     }
 
-    guard fileSize > chunkSize else {
+    // A file which was not set aside is sent whole, also if it has grown meanwhile.
+    guard clone != nil, fileSize > chunkSize else {
         var headers = options.customHeader ?? [:]
         if let writeETag {
             headers["If-Match"] = "\"\(writeETag)\""
@@ -465,7 +502,7 @@ private func performUpload(
         }
         let (_, ocId, etag, date, size, _, remoteError) = await remoteInterface.upload(
             remotePath: remotePath,
-            localPath: localFilePath,
+            localPath: contentsPath,
             creationDate: creationDate,
             modificationDate: modificationDate,
             account: account,
@@ -495,12 +532,9 @@ private func performUpload(
         return (nil, nil, nil, nil, .other(.cancelled), nil)
     }
     let requiresEmptyDestination = !creatingNewFile && options.customHeader?["If-None-Match"] == "*"
-    let needsCopyChecksum = !creatingNewFile && (requiresEmptyDestination || sourceMetadata?.isPendingConflictCopy == true)
-    let chunkChecksum: String?
+    let chunkChecksum: String
     do {
-        chunkChecksum = needsCopyChecksum
-            ? try CreateUploadChecksum.header(forFileAt: localFilePath, cancellation: cancellation)
-            : createChecksum ?? editChecksum
+        chunkChecksum = try createChecksum ?? editChecksum ?? CreateUploadChecksum.header(forFileAt: contentsPath, cancellation: cancellation)
     } catch where cancellation.isCancelled || Task.isCancelled {
         return (nil, nil, nil, nil, .other(.cancelled), nil)
     } catch {
@@ -510,13 +544,15 @@ private func performUpload(
         forItemWithIdentifier: itemIdentifier,
         fileSize: fileSize,
         modificationDate: modificationDate,
-        version: chunkChecksum.map { (remotePath, $0) }
+        chunkSize: chunkSize,
+        version: (remotePath, chunkChecksum)
     )
 
     uploadLogger.info(
         """
         Performing chunked upload to \(remotePath)
             localFilePath: \(localFilePath)
+            contentsPath: \(contentsPath)
             remoteChunkStoreFolderName: \(chunkUploadId)
             chunkSize: \(chunkSize)
         """
@@ -590,11 +626,8 @@ private func performUpload(
         chunkOptions = options
     }
     let isResuming = !remainingChunks.isEmpty
-    // Recorded before the chunks are cut, so that the startup cleanup finds them.
-    dbManager.recordPendingChunkUploadCleanup(uploadId: chunkUploadId)
-
     let (_, file, chunksDirectory, failure) = await remoteInterface.chunkedUpload(
-        localPath: localFilePath,
+        localPath: contentsPath,
         remotePath: chunkDestination,
         remoteChunkStoreFolderName: chunkUploadId,
         localDirectory: dbManager.temporaryDirectory,
@@ -633,27 +666,19 @@ private func performUpload(
             uploadLogger.info(
                 "\(localFilePath) chunk \(chunk.fileName) done"
             )
-            let isForgotten = dbManager.removeRemoteFileChunk(uploadId: chunkUploadId, fileName: chunk.fileName)
-            if !isForgotten {
+            if !dbManager.removeRemoteFileChunk(uploadId: chunkUploadId, fileName: chunk.fileName) {
                 uploadLogger.error("Could not delete chunks in db, won't resume upload correctly if transfer stops.")
             }
 
             chunkUploadCompleteHandler(chunk)
-
-            // A chunk which is still recorded is read again when the upload resumes.
-            if isForgotten {
-                remoteInterface.removeLocalChunk(
-                    remoteChunkStoreFolderName: chunkUploadId, fileName: chunk.fileName, in: dbManager.temporaryDirectory
-                )
-            }
         }
     )
 
     completedChunksDirectory = chunksDirectory
     let chunkUploadCompleted = failure == nil && file != nil
     let hasRemainingChunks = dbManager.hasRemoteFileChunks(uploadId: chunkUploadId)
-    let lostLocalChunks = failure?.underlyingError.isMissingChunkError == true
-    shouldRemoveLocalChunkUpload = chunkUploadCompleted || !hasRemainingChunks || lostLocalChunks
+    let recordsDoNotFit = failure?.underlyingError.isMissingChunkError == true
+    shouldRemoveLocalChunkUpload = chunkUploadCompleted || !hasRemainingChunks || recordsDoNotFit
 
     if let error = failure?.underlyingError,
        error.isCancelledError || error.isChunkingCancellationError,

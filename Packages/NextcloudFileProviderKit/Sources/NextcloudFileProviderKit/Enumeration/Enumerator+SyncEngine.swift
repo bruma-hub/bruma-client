@@ -783,7 +783,8 @@ extension Enumerator {
             includeHiddenFiles: [],
             requestBody: nil,
             account: account,
-            options: .init(),
+            // The kind of the requested folder tells it from what is in it.
+            options: .init(createProperties: [.id, .resourcetype]),
             taskHandler: taskHandler
         )
 

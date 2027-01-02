@@ -87,13 +87,20 @@ func cleanupAbandonedChunkUploads(
     dbManager: FilesDatabaseManager,
     logger: FileProviderLogger
 ) {
-    guard let abandonedIdentifiers = dbManager.abandonedChunkUploadIdentifiers() else {
+    guard let abandonedIdentifiers = dbManager.abandonedChunkUploadIdentifiers(),
+          let newItemIdentifiers = dbManager.newItemChunkUploadIdentifiers()
+    else {
         logger.error("Skipping the cleanup of abandoned chunk uploads because the database could not be read.")
         return
     }
 
+    // The records of a new file let a restart send only what the server lacks. Chunk files on disk are left by an earlier version.
+    let resumable = newItemIdentifiers.filter {
+        !FileManager.default.fileExists(atPath: dbManager.temporaryDirectory.appendingPathComponent($0).path)
+    }
+
     discardChunkUploads(
-        withIdentifiers: abandonedIdentifiers,
+        withIdentifiers: abandonedIdentifiers.subtracting(resumable),
         usingRemoteInterface: remoteInterface,
         dbManager: dbManager,
         logger: logger

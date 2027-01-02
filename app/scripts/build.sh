@@ -13,7 +13,7 @@ cd "$app_dir"
 mkdir -p build
 xcodegen generate --quiet
 mkdir -p "$resolved_dir"
-cp ../Packages/NextcloudFileProviderKit/Package.resolved "$resolved_dir/"
+cp Package.resolved "$resolved_dir/"
 
 status=0
 xcodebuild build -project Client.xcodeproj -scheme App -configuration "$configuration" \

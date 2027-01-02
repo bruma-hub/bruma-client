@@ -12,6 +12,7 @@ struct SettingsView: View {
     let request: AddAccountRequest
     let login: LoginItem
     let report: ReportModel
+    let updates: Updates
     @AppStorage(LaunchWindows.menuBarKey) private var showsMenuBar = true
 
     var body: some View {
@@ -19,7 +20,7 @@ struct SettingsView: View {
         TabView(selection: $selection.pane) {
             Tab("General", systemImage: "gearshape", value: SettingsPane.general) {
                 @Bindable var model = model
-                GeneralSettings(deletionWarning: $model.deletionWarning, login: login, showsMenuBar: $showsMenuBar)
+                GeneralSettings(deletionWarning: $model.deletionWarning, login: login, showsMenuBar: $showsMenuBar, updates: updates)
             }
             Tab("Accounts", systemImage: "person.crop.circle", value: SettingsPane.accounts) {
                 LiveAccountsSettings(model: model, removal: removal, selection: selection, request: request, report: report)

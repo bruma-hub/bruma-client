@@ -119,21 +119,14 @@ struct FailureReportTests {
         #expect(try await (editFile().1 as? NSFileProviderError)?.code == expected)
     }
 
-    /// NextcloudKit refuses before it cuts the chunks or while it writes them, and the system while a folder is made.
+    /// The engine refuses before it sets the file aside, and the system while a folder is made.
     @Test(arguments: [
         NKError.errorChunkNoEnoughMemory,
-        NKError(errorCode: -3, errorDescription: "There is not enough available disk space to proceed.", kind: .localStorageFull),
+        NKError(errorCode: 28, errorDescription: "No space left on device", kind: .localStorageFull),
         NKError(error: CocoaError(.fileWriteOutOfSpace))
     ])
     func aFullDiskOfThisMacIsToldAsSuch(error: NKError) {
         #expect((ErrorPolicy.error(for: .server(error)) as? CocoaError)?.code == .fileWriteOutOfSpace)
-    }
-
-    @Test(arguments: [-2, -3, -4], [(Int64(0), true), (1_999_999, true), (2_000_000, false), (nil, false)] as [(Int64?, Bool)])
-    func aChunkWhichCouldNotBeWrittenMeansAFullDiskOnlyWithoutRoom(code: Int, free: (bytes: Int64?, isFull: Bool)) {
-        let thrown = NKError(errorCode: code, errorDescription: "Failed", kind: code == -3 ? .localStorageFull : nil)
-        let answer = ErrorPolicy.error(for: .server(chunkWriteFailure(thrown, freeBytes: free.bytes))) as? CocoaError
-        #expect(answer?.code == (free.isFull ? .fileWriteOutOfSpace : .fileWriteUnknown))
     }
 
     @Test func aFullServerIsReportedBeforeUploading() async throws {
@@ -165,15 +158,13 @@ struct FailureReportTests {
     func aRefusedAssemblySendsEveryChunkAgain(status: Int) async throws {
         remote.uploadError = NKError(statusCode: status, fallbackDescription: "Refused")
         _ = try await editFile(usingChunks: true)
-        let uploadId = try #require(remote.chunkUploadDirectories.keys.first)
+        let uploadId = try #require(remote.currentChunks.keys.first)
         #expect(manager.remoteFileChunks(uploadId: uploadId) == [])
-        #expect(remote.chunkUploadDirectories[uploadId].map { FileManager.default.fileExists(atPath: $0.path) } == false)
 
         remote.uploadError = nil
         #expect(try await editFile(usingChunks: true).1 == nil)
         #expect(file.data == Data("local edit".utf8))
         #expect(manager.remoteFileChunks(uploadId: uploadId) == [])
-        #expect(remote.chunkUploadDirectories[uploadId].map { FileManager.default.fileExists(atPath: $0.path) } == false)
     }
 
     /// The server or macOS can have deleted the chunks meanwhile. The error for a missing chunk is the one for an empty or absent local file.
@@ -181,7 +172,7 @@ struct FailureReportTests {
     func lostChunksAreSentAgainFromTheBeginning(failure: NKError) async throws {
         remote.uploadError = NKError(statusCode: 423, fallbackDescription: "Locked")
         _ = try await editFile(usingChunks: true)
-        let uploadId = try #require(remote.chunkUploadDirectories.keys.first)
+        let uploadId = try #require(remote.currentChunks.keys.first)
         remote.uploadError = nil
         remote.chunkTransferError = failure.errorCode == -6 ? failure : nil
         remote.uploadError = failure.errorCode == -6 ? nil : failure

@@ -138,23 +138,32 @@ final class ChunkUploadCleanupTests: NextcloudFileProviderKitTestCase {
         assertUploadRemoved(seeded)
     }
 
-    func testStartupCleanupShouldPreserveInProgressInitialCreateWithoutMetadata() throws {
-        let seeded = try seedChunkUpload(
-            itemIdentifier: "in-progress-initial-create",
-            metadataStatus: nil
+    private func seedRecordsOfANewFile() -> String {
+        let uploadIdentifier = chunkUploadIdentifier(
+            forItemWithIdentifier: "__fp/fs/docID(17)", fileSize: 8, modificationDate: Date(timeIntervalSince1970: 1_700_000_000), chunkSize: 3
         )
-        XCTAssertNil(dbManager.itemMetadata(ocId: seeded.itemIdentifier))
+        dbManager.addRemoteFileChunks([RemoteFileChunk(fileName: "2", size: 3, remoteChunkStoreFolderName: uploadIdentifier)])
+        return uploadIdentifier
+    }
 
-        // TODO: The expected failure goes with the TODO about initial creations in FileProviderExtension.swift.
-        XCTExpectFailure("Initial creates need durable metadata before startup cleanup can preserve them.") {
-            cleanupAbandonedChunkUploads(
-                usingRemoteInterface: remoteInterface,
-                dbManager: dbManager,
-                logger: makeLogger()
-            )
+    func testStartupCleanupKeepsTheRecordsOfANewFile() {
+        let uploadIdentifier = seedRecordsOfANewFile()
 
-            XCTAssertTrue(FileManager.default.fileExists(atPath: seeded.directory.path))
-        }
+        cleanupAbandonedChunkUploads(usingRemoteInterface: remoteInterface, dbManager: dbManager, logger: makeLogger())
+
+        assertChunkCount(for: uploadIdentifier, equals: 1)
+    }
+
+    func testStartupCleanupRemovesANewFilesChunkFilesOfAnEarlierVersion() throws {
+        let uploadIdentifier = seedRecordsOfANewFile()
+        let directory = dbManager.temporaryDirectory.appendingPathComponent(uploadIdentifier, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        remoteInterface.chunkUploadDirectories[uploadIdentifier] = directory
+
+        cleanupAbandonedChunkUploads(usingRemoteInterface: remoteInterface, dbManager: dbManager, logger: makeLogger())
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        assertChunkCount(for: uploadIdentifier, equals: 0)
     }
 
     func testStartupCleanupUsesMetadataIdentifierWhenNoChunkRowsRemain() throws {
@@ -223,42 +232,6 @@ final class ChunkUploadCleanupTests: NextcloudFileProviderKitTestCase {
         assertChunkCount(for: seeded.uploadIdentifier, equals: 1)
     }
 
-    func testStartupCleanupRemovesChunksCutBeforeTheyWereRecorded() async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data(repeating: 1, count: 8).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let itemIdentifier = "ended-while-cutting-\(UUID().uuidString)"
-        let modificationDate = Date(timeIntervalSince1970: 1_700_000_000)
-        let uploadIdentifier = chunkUploadIdentifier(forItemWithIdentifier: itemIdentifier, fileSize: 8, modificationDate: modificationDate)
-        let directory = remoteInterface.chunkUploadBaseDirectory.appendingPathComponent(uploadIdentifier, isDirectory: true)
-        temporaryChunkDirectories.append(directory)
-        let database = dbManager!
-        let remote = remoteInterface!
-        let logger = makeLogger()
-        remoteInterface.chunkPreparationHandler = {
-            // What the next start finds when the process ends after the first chunk was cut.
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? Data([1, 1, 1]).write(to: directory.appendingPathComponent("1"))
-            cleanupAbandonedChunkUploads(usingRemoteInterface: remote, dbManager: database, logger: logger)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
-        }
-
-        let result = await NextcloudFileProviderKit.upload(
-            fileLocatedAt: file.path,
-            toRemotePath: Self.account.davFilesUrl + "/file.txt",
-            usingRemoteInterface: remoteInterface,
-            withAccount: Self.account,
-            inChunksSized: 3,
-            forItemWithIdentifier: itemIdentifier,
-            dbManager: dbManager,
-            modificationDate: modificationDate,
-            log: FileProviderLogMock()
-        )
-
-        XCTAssertNil(result.failure)
-        XCTAssertEqual(dbManager.pendingChunkUploadCleanupIdentifiers(), [])
-    }
-
     func testCompletedUploadCleanupIsRetriedFromDurableRecord() throws {
         let uploadIdentifier = "completed-upload-with-failed-cleanup"
         let directory = FileManager.default.temporaryDirectory
@@ -318,12 +291,14 @@ final class ChunkUploadCleanupTests: NextcloudFileProviderKitTestCase {
             let itemUploadIdentifier = chunkUploadIdentifier(
                 forItemWithIdentifier: itemIdentifier,
                 fileSize: 1,
-                modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
+                modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+                chunkSize: 3
             )
             let similarItemUploadIdentifier = chunkUploadIdentifier(
                 forItemWithIdentifier: similarItemIdentifier,
                 fileSize: 1,
-                modificationDate: Date(timeIntervalSince1970: 1_700_000_000)
+                modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+                chunkSize: 3
             )
             let itemUpload = try seedChunkUpload(
                 uploadIdentifier: itemUploadIdentifier,

@@ -445,11 +445,9 @@ struct RemoteInterfaceExtensionTests {
         )
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let uploadIdentifier = UUID().uuidString
-        let chunksDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(uploadIdentifier)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer {
             try? FileManager.default.removeItem(at: directory)
-            try? FileManager.default.removeItem(at: chunksDirectory)
         }
         let contents = directory.appendingPathComponent("video.bin")
         try Data(repeating: 1, count: 8).write(to: contents)
@@ -465,7 +463,7 @@ struct RemoteInterfaceExtensionTests {
                 log: FileProviderLogMock()
             )
             #expect(result.file == nil)
-            #expect(result.chunksDirectory == chunksDirectory)
+            #expect(result.chunksDirectory == nil)
             return result.failure?.underlyingError.errorCode
         }
         #expect(await task.value == NSURLErrorCancelled)

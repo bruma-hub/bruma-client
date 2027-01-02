@@ -81,8 +81,8 @@ extension FileProviderExtension {
         if serverHold != nil { return true }
         guard let account = ncAccount, await termsAnswer(account, fresh: false) == .unsigned else { return false }
 
-        // A hold for the version, set meanwhile, is not replaced.
-        changeServerHold(to: .terms) { $0 == nil }
+        // A hold for the version, set meanwhile, is not replaced, and an account removed meanwhile gets none.
+        changeServerHold(to: .terms) { $0 == nil && ncAccount != nil }
         if serverHold == .terms { app?.reportServerHold?(ServerHoldReason.terms.rawValue, forDomainIdentifier: domain.identifier.rawValue) }
         return true
     }

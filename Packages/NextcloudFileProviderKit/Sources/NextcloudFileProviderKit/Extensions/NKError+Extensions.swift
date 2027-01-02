@@ -31,6 +31,9 @@ extension NKError {
     /// Not sent, or refused, because of a ``ServerHoldReason``.
     static let serverHold = NKError(errorCode: -2004, errorDescription: "Nothing is sent to the server for the time being.")
 
+    /// The file was saved again between being measured and being set aside for its upload.
+    static let changedWhileRead = NKError(errorCode: -2005, errorDescription: "The file changed while it was being read.")
+
     var isCancelledError: Bool {
         errorCode == NSURLErrorCancelled
     }
@@ -40,7 +43,7 @@ extension NKError {
         errorCode == -5 && (error as NSError).domain == NSCocoaErrorDomain
     }
 
-    /// A recorded chunk is no longer on this Mac, as after macOS emptied the temporary folder.
+    /// A recorded chunk does not fit the file. The code is that of a missing chunk file.
     var isMissingChunkError: Bool {
         errorCode == -6 && (error as NSError).domain == "chunkedFile"
     }
@@ -138,7 +141,7 @@ extension NKError {
             case NKError.errorChunkMoveFile.errorCode:
                 // The file could not be read back after the MOVE succeeded.
                 true
-            case NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorCancelled, 408, 500, 502, 503, 504, 520, 524:
+            case NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorCancelled, NSURLErrorUserAuthenticationRequired, 408, 500, 502, 503, 504, 520, 524:
                 true
             default:
                 false

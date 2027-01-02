@@ -24,16 +24,6 @@ extension NextcloudKit {
     }
 
     func removeDAVValidationSession(_ key: String) {
-        if let session = nkCommonInstance.nksessions.session(forAccount: key) {
-            if let cookieStorage = session.sessionData.session.configuration.httpCookieStorage {
-                for cookie in cookieStorage.cookies ?? [] {
-                    cookieStorage.deleteCookie(cookie)
-                }
-            }
-            session.sessionDownloadBackground.finishTasksAndInvalidate()
-            session.sessionUploadBackground.finishTasksAndInvalidate()
-            session.sessionUploadBackgroundWWan.finishTasksAndInvalidate()
-        }
-        nkCommonInstance.nksessions.remove(account: key)
+        removeSession(account: key)
     }
 }

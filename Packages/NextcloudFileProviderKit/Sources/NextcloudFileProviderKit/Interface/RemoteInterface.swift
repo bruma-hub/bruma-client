@@ -77,9 +77,6 @@ public protocol RemoteInterface: Sendable {
 
     func removeLocalChunks(remoteChunkStoreFolderName: String, in localDirectory: URL) throws
 
-    /// Remove one chunk which the server has confirmed. A failure leaves it to the removal of its folder.
-    func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String, in localDirectory: URL)
-
     func move(
         remotePathSource: String,
         remotePathDestination: String,

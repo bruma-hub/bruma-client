@@ -29,7 +29,7 @@ struct ClientApp: App {
         MenuBarExtra(isInserted: $showsMenuBar) {
             LiveStatusPanel(
                 model: delegate.model, activity: delegate.activity, report: delegate.report, request: delegate.request,
-                selection: delegate.selection
+                selection: delegate.selection, updates: delegate.updates
             )
         } label: {
             MenuBarLabel(model: delegate.model).capturesWindowActions(delegate.opener)
@@ -39,7 +39,7 @@ struct ClientApp: App {
         Window("Sync Status", id: "sync-status") {
             LiveSyncStatus(model: delegate.model, activity: delegate.activity, report: delegate.report, request: delegate.request).showsInDock()
         }
-        .commands { AppCommands(report: delegate.report, opener: delegate.opener) }
+        .commands { AppCommands(report: delegate.report, opener: delegate.opener, updates: delegate.updates) }
         .defaultSize(width: 520, height: 380)
         .keyboardShortcut("0")
         .defaultLaunchBehavior(.suppressed)
@@ -71,7 +71,7 @@ struct ClientApp: App {
         Settings {
             SettingsView(
                 model: delegate.model, removal: delegate.removal, selection: delegate.selection, request: delegate.request, login: delegate.login,
-                report: delegate.report
+                report: delegate.report, updates: delegate.updates
             ).showsInDock().capturesWindowActions(delegate.opener)
         }
     }
@@ -92,12 +92,18 @@ private struct MenuBarLabel: View {
 private struct AppCommands: Commands {
     let report: ReportModel
     let opener: WindowOpener
+    let updates: Updates
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
         // Later, because this is during an update of the scenes.
         let _ = Task { [opener, actions = WindowOpener.Actions(openWindow, openSettings)] in opener.capture(actions) }
+        CommandGroup(after: .appInfo) {
+            if updates.isAvailable {
+                Button("Check for Updates…") { updates.check() }
+            }
+        }
         CommandGroup(replacing: .help) { ReportCommand(model: report) }
     }
 }
@@ -167,6 +173,7 @@ private struct LiveStatusPanel: View {
     let report: ReportModel
     let request: AddAccountRequest
     let selection: SettingsSelection
+    let updates: Updates
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @State private var panel: NSWindow?
@@ -225,6 +232,10 @@ private struct LiveStatusPanel: View {
                 AppPresence.live.activate()
                 NSApplication.shared.orderFrontStandardAboutPanel()
             },
+            checkForUpdates: updates.isAvailable ? {
+                leavePanel()
+                updates.check()
+            } : nil,
             quit: { NSApplication.shared.terminate(nil) }
         )
     }
@@ -266,7 +277,9 @@ private struct LiveSyncStatus: View {
 @MainActor private final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel(services: .live())
     let request = AddAccountRequest()
-    lazy var activity = ActivityModel(model: model)
+    lazy var activity: ActivityModel = ActivityModel(model: model, updates: { [weak self] in self?.updates })
+    lazy var relaunchGate: RelaunchGate = RelaunchGate.live(model: model, removal: removal, activity: activity)
+    lazy var updates: Updates = Updates.live(gate: relaunchGate)
     lazy var report = ReportModel(model: model, sources: .live())
     lazy var removal = AccountRemoval(model: model)
     let selection = SettingsSelection()
@@ -311,6 +324,7 @@ private struct LiveSyncStatus: View {
         #if DEBUG
             DebugRequests.answer(with: model)
         #endif
+        updates.start()
         Task { await model.start() }
         let isLoginLaunch = Self.isLoginLaunch
         Task { await openAtLaunch(isLoginLaunch: isLoginLaunch) }
@@ -325,6 +339,12 @@ private struct LiveSyncStatus: View {
         )
         show(windows)
         return windows.isEmpty
+    }
+
+    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+        guard relaunchGate.mustAskBeforeQuit else { return .terminateNow }
+        Task { NSApp.reply(toApplicationShouldTerminate: await relaunchGate.mayQuit()) }
+        return .terminateLater
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
@@ -396,6 +416,63 @@ extension LoginItem {
             let isAvailable = true
         #endif
         return LoginItem(service: SMAppService.mainApp, isAvailable: isAvailable, openSystemSettings: { SystemSettings.openFileProviders() })
+    }
+}
+
+extension Updates {
+    static func live(gate: RelaunchGate) -> Updates {
+        #if DEBUG
+            let isDebug = true
+        #else
+            let isDebug = false
+        #endif
+        let info = Bundle.main.infoDictionary
+        return Updates(
+            feed: info?["SUFeedURL"] as? String ?? "", publicKey: info?["SUPublicEDKey"] as? String ?? "", isDebug: isDebug,
+            make: { SparkleUpdater(gate: gate) }
+        )
+    }
+}
+
+extension RelaunchGate {
+    static func live(model: AppModel, removal: AccountRemoval, activity: ActivityModel) -> RelaunchGate {
+        RelaunchGate(
+            isAsking: {
+                // An alert or a sheet, a removal or rebuild under way, its result, or an answer being carried out.
+                NSApp.modalWindow != nil || NSApp.windows.contains { $0.attachedSheet != nil }
+                    || removal.asking != nil || removal.removing != nil || removal.rebuilding != nil || !removal.results.isEmpty
+                    || !activity.busy.isEmpty
+            },
+            uploads: {
+                // A folder that is not turned on has no engine, and nothing of it is uploaded.
+                let sessions = model.sessions.filter(\.status.isFolderEnabled)
+                return await Uploads.read(sessions.map { session in { try await session.pendingActions.changes() } })
+            },
+            installsNow: { uploads, isQuitting in
+                let alert = NSAlert()
+                alert.messageText = uploads == .running ? "Files are still being uploaded." : "Bruma cannot tell whether files are being uploaded."
+                let effect = "Installing the update now can interrupt an upload."
+                if isQuitting {
+                    alert.informativeText = "Quitting installs the update. \(effect)"
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Quit and Update")
+                } else {
+                    let wait = uploads == .running ? "they are done" : "it knows that none is running"
+                    alert.informativeText = "Bruma can restart and update when \(wait). \(effect)"
+                    alert.addButton(withTitle: "Wait")
+                    alert.addButton(withTitle: "Update Now")
+                }
+                AppPresence.live.activate()
+                return alert.runModal() == .alertSecondButtonReturn
+            },
+            saysToAnswerFirst: {
+                let alert = NSAlert()
+                alert.messageText = "An update is waiting to be installed."
+                alert.informativeText = "Quitting installs it. Answer the open question about your files first."
+                AppPresence.live.activate()
+                alert.runModal()
+            }
+        )
     }
 }
 

@@ -116,7 +116,7 @@ extension ContentUpload {
         if failure.awaitsListing {
             return reconciliationError(.awaitingListing)
         }
-        if isRecorded, failure.needsExplicitCopyRecovery, error.errorCode != NSURLErrorCancelled, !context.isCancelled {
+        if isRecorded, failure.needsExplicitCopyRecovery, error.errorCode != NSURLErrorCancelled, !error.isRefusedLogin, !context.isCancelled {
             item.signalUploadReconciliation(for: context.domain)
             return Item.unconfirmedConflictCopyUploadError
         }

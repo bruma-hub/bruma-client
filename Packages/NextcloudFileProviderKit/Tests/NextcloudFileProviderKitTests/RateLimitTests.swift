@@ -65,11 +65,13 @@ struct RateLimitTests {
         clock.advance(wait - 1)
         let refused = await list(remote, server)
         let deletion = await remote.delete(remotePath: server.account.davFilesUrl + "/file", account: server.account, options: .init(), taskHandler: { _ in })
+        let thumbnail = await remote.downloadThumbnail(url: URL(fileURLWithPath: "/thumbnail"), account: server.account, options: .init(), taskHandler: { _ in })
         let attempt = await remote.tryAuthenticationAttempt(account: server.account, options: .init(), taskHandler: { _ in })
 
         #expect(server.requests.isEmpty)
         #expect(refused.errorCode == 429)
         #expect(deletion.error.errorCode == 429)
+        #expect(thumbnail.error.errorCode == 429)
         #expect(!refused.isRefusedLogin && !refused.isUnauthenticatedError)
         #expect(attempt == .connectionError)
 

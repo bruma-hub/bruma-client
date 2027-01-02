@@ -13,14 +13,15 @@ struct ThumbnailFetchingTests {
         user: "thumbnail-user", id: "thumbnail-user", serverUrl: "https://example.invalid", password: "password"
     )
 
-    private func makeExtension() -> FileProviderExtension {
+    private func makeExtension(rateLimit: RateLimit = .shared) -> FileProviderExtension {
         let domain = NSFileProviderDomain(identifier: .init(UUID().uuidString), displayName: "Thumbnail test")
-        return FileProviderExtension(domain: domain)
+        return FileProviderExtension(domain: domain, ncKit: .shared, rateLimit: rateLimit)
     }
 
     @Test(arguments: [false, true])
     func forwardsDomainAndCallbacks(serverError: Bool) async throws {
-        let ext = makeExtension()
+        let expectedLimit = RateLimit()
+        let ext = makeExtension(rateLimit: expectedLimit)
         defer { ext.invalidate() }
         let databaseDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: databaseDirectory, withIntermediateDirectories: true)
@@ -50,7 +51,10 @@ struct ThumbnailFetchingTests {
             #expect(receivedIdentifiers == identifiers)
             #expect(receivedSize == size)
             #expect(account == Self.account)
-            #expect(ObjectIdentifier(remoteInterface as AnyObject) == ObjectIdentifier(expectedRemoteInterface))
+            // Thumbnails wait for a server that limits requests, like every other request of the extension.
+            let limited = remoteInterface as? RateLimitedRemote
+            #expect(limited.map { ObjectIdentifier($0.server as AnyObject) } == ObjectIdentifier(expectedRemoteInterface))
+            #expect(limited?.limit === expectedLimit)
             #expect(dbManager === database)
             #expect(domain === expectedDomain)
             perThumbnail(identifiers[0], data, expectedError)

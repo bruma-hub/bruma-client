@@ -13,8 +13,8 @@ import os
 /// A request in that time fails like the one the server refused, so that what it was for is tried again later.
 ///
 struct RateLimitedRemote: RemoteInterface {
-    private let server: any RemoteInterface
-    private let limit: RateLimit
+    let server: any RemoteInterface
+    let limit: RateLimit
 
     init(_ server: any RemoteInterface, limit: RateLimit = .shared) {
         self.server = server
@@ -32,7 +32,11 @@ struct RateLimitedRemote: RemoteInterface {
     private final class Answer: Sendable {
         private let task = OSAllocatedUnfairLock<URLSessionTask?>(initialState: nil)
 
-        var response: HTTPURLResponse? { task.withLock { $0?.response as? HTTPURLResponse } }
+        /// NextcloudKit hands the task over on `queue`, for an upload in a second step which can come after the answer.
+        func response(after queue: DispatchQueue) async -> HTTPURLResponse? {
+            await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
+            return task.withLock { $0?.response as? HTTPURLResponse }
+        }
 
         func following(_ taskHandler: @Sendable @escaping (URLSessionTask) -> Void) -> @Sendable (URLSessionTask) -> Void {
             { [self] next in
@@ -47,6 +51,12 @@ struct RateLimitedRemote: RemoteInterface {
         limit.note(serverUrl, retryAfter: response?.value(forHTTPHeaderField: "Retry-After"))
     }
 
+    /// For the requests whose headers NextcloudKit does not return.
+    private func note(_ error: NKError, _ serverUrl: String, _ answer: Answer, _ queue: DispatchQueue) async {
+        guard error.errorCode == 429 else { return }
+        note(error, serverUrl, await answer.response(after: queue))
+    }
+
     func setDelegate(_ delegate: NextcloudKitDelegate) { server.setDelegate(delegate) }
 
     func createFolder(
@@ -55,7 +65,7 @@ struct RateLimitedRemote: RemoteInterface {
         guard !isWaiting(account) else { return (account.ncKitAccount, nil, nil, .rateLimited) }
         let answer = Answer()
         let result = await server.createFolder(remotePath: remotePath, account: account, options: options, taskHandler: answer.following(taskHandler))
-        note(result.error, account.serverUrl, answer.response)
+        await note(result.error, account.serverUrl, answer, options.queue)
         return result
     }
 
@@ -88,7 +98,7 @@ struct RateLimitedRemote: RemoteInterface {
             requestHandler: requestHandler, taskHandler: answer.following(taskHandler), progressHandler: progressHandler, assemblyChecksum: assemblyChecksum,
             chunkUploadCompleteHandler: chunkUploadCompleteHandler
         )
-        if let error = result.failure?.underlyingError { note(error, account.serverUrl, answer.response) }
+        if let error = result.failure?.underlyingError { await note(error, account.serverUrl, answer, options.queue) }
         return result
     }
 
@@ -106,7 +116,7 @@ struct RateLimitedRemote: RemoteInterface {
         guard !isWaiting(account) else { return (account.ncKitAccount, nil, .rateLimited) }
         let answer = Answer()
         let result = await server.move(remotePathSource: remotePathSource, remotePathDestination: remotePathDestination, overwrite: overwrite, account: account, options: options, taskHandler: answer.following(taskHandler))
-        note(result.error, account.serverUrl, answer.response)
+        await note(result.error, account.serverUrl, answer, options.queue)
         return result
     }
 
@@ -160,7 +170,7 @@ struct RateLimitedRemote: RemoteInterface {
         do {
             return try await server.lockUnlockFile(serverUrlFileName: serverUrlFileName, type: type, shouldLock: shouldLock, account: account, options: options, taskHandler: answer.following(taskHandler))
         } catch let error as NKError {
-            note(error, account.serverUrl, answer.response)
+            await note(error, account.serverUrl, answer, options.queue)
             throw error
         }
     }
@@ -180,7 +190,7 @@ struct RateLimitedRemote: RemoteInterface {
         guard !isWaiting(account) else { return (account.ncKitAccount, nil, .rateLimited) }
         let answer = Answer()
         let result = await server.restoreFromTrash(filename: filename, account: account, options: options, taskHandler: answer.following(taskHandler))
-        note(result.error, account.serverUrl, answer.response)
+        await note(result.error, account.serverUrl, answer, options.queue)
         return result
     }
 
@@ -190,7 +200,7 @@ struct RateLimitedRemote: RemoteInterface {
         guard !isWaiting(account) else { return (account.ncKitAccount, nil, .rateLimited) }
         let answer = Answer()
         let result = await server.downloadThumbnail(url: url, account: account, options: options, taskHandler: answer.following(taskHandler))
-        note(result.error, account.serverUrl, answer.response)
+        await note(result.error, account.serverUrl, answer, options.queue)
         return result
     }
 
@@ -200,7 +210,7 @@ struct RateLimitedRemote: RemoteInterface {
         guard !isWaiting(account) else { return (account.ncKitAccount, nil, nil, .rateLimited) }
         let answer = Answer()
         let result = await server.fetchCapabilities(account: account, options: options, taskHandler: answer.following(taskHandler))
-        note(result.error, account.serverUrl, answer.response)
+        await note(result.error, account.serverUrl, answer, options.queue)
         return result
     }
 

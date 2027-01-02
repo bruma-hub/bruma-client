@@ -150,6 +150,21 @@ struct ServerAPITests {
         #expect(await http.requests.count == 1)
     }
 
+    @Test(arguments: [
+        (#"{"ocs":{"data":{"quota":{"quota":2000,"used":3000,"free":0}}}}"#, Storage(used: 3000, total: 2000)),
+        (#"{"ocs":{"data":{"quota":{"quota":-3}}}}"#, Storage(used: 3000, total: nil)),
+        (#"{"ocs":{"data":{}}}"#, nil),
+    ] as [(String, Storage?)])
+    func asksForTheQuotaWhenNothingIsLeft(answer: String, storage: Storage?) async throws {
+        let quota = "<d:quota-used-bytes>3000</d:quota-used-bytes><d:quota-available-bytes>0</d:quota-available-bytes></d:prop>"
+        let http = StubHTTPClient([.status(207, Self.properties.replacingOccurrences(of: "</d:prop>", with: quota)), .status(200, answer)])
+
+        let root = try await api(http).rootFolder(userID: "ana")
+
+        #expect(root.storage == storage)
+        #expect(await http.requests.last?.url?.path == "/nextcloud/ocs/v2.php/cloud/user")
+    }
+
     @Test func readsTheRootETag() async throws {
         let http = StubHTTPClient([.status(207, Self.properties)])
 

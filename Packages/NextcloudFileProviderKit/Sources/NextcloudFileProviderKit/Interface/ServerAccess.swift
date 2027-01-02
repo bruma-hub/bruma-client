@@ -190,7 +190,7 @@ final class ServerAccess: RemoteInterface {
     }
 
     func chunkedUpload(
-        localPath: String, remotePath: String, remoteChunkStoreFolderName: String, chunkSize: Int, remainingChunks: [RemoteFileChunk], creationDate: Date?, modificationDate: Date?,
+        localPath: String, remotePath: String, remoteChunkStoreFolderName: String, localDirectory: URL, chunkSize: Int, remainingChunks: [RemoteFileChunk], creationDate: Date?, modificationDate: Date?,
         overwrite: Bool, destinationEtag: String?, account: Account, options: NKRequestOptions, currentNumChunksUpdateHandler: @escaping (Int) -> Void, chunkCounter: @escaping (Int) -> Void,
         log: any FileProviderLogging, chunkUploadStartHandler: @escaping ([RemoteFileChunk]) -> Void, requestHandler: @escaping (UploadRequest) -> Void,
         taskHandler: @Sendable @escaping (URLSessionTask) -> Void, progressHandler: @escaping (Progress) -> Void, assemblyChecksum: @escaping () throws -> String?,
@@ -204,7 +204,7 @@ final class ServerAccess: RemoteInterface {
         nonisolated(unsafe) let options = options
         let upload = Task { [server] in
             nonisolated(unsafe) let result = await server.chunkedUpload(
-                localPath: localPath, remotePath: remotePath, remoteChunkStoreFolderName: remoteChunkStoreFolderName, chunkSize: chunkSize, remainingChunks: remainingChunks,
+                localPath: localPath, remotePath: remotePath, remoteChunkStoreFolderName: remoteChunkStoreFolderName, localDirectory: localDirectory, chunkSize: chunkSize, remainingChunks: remainingChunks,
                 creationDate: creationDate, modificationDate: modificationDate, overwrite: overwrite, destinationEtag: destinationEtag, account: account, options: options,
                 currentNumChunksUpdateHandler: handlers.0, chunkCounter: handlers.1, log: log, chunkUploadStartHandler: handlers.2, requestHandler: handlers.3,
                 taskHandler: { task in
@@ -364,12 +364,12 @@ final class ServerAccess: RemoteInterface {
         return await server.isUploadFolderGone(remoteChunkStoreFolderName, of: account)
     }
 
-    func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {
-        server.removeLocalChunk(remoteChunkStoreFolderName: remoteChunkStoreFolderName, fileName: fileName)
+    func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String, in localDirectory: URL) {
+        server.removeLocalChunk(remoteChunkStoreFolderName: remoteChunkStoreFolderName, fileName: fileName, in: localDirectory)
     }
 
-    func removeLocalChunks(remoteChunkStoreFolderName: String) throws {
-        try server.removeLocalChunks(remoteChunkStoreFolderName: remoteChunkStoreFolderName)
+    func removeLocalChunks(remoteChunkStoreFolderName: String, in localDirectory: URL) throws {
+        try server.removeLocalChunks(remoteChunkStoreFolderName: remoteChunkStoreFolderName, in: localDirectory)
     }
 }
 

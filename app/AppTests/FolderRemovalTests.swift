@@ -227,6 +227,41 @@ import Testing
 
     // MARK: - Interruptions
 
+    /// The app can be quit while macOS holds up the removal, which can still happen afterwards.
+    @MainActor @Test func aRemovalMacOSHasNotAnsweredKeepsItsRecordAndCopies() async throws {
+        defer { finish() }
+        try Data("only here".utf8).write(to: folder.appending(path: "Sub/unsent"))
+        let hung = StepGate()
+        let answering = remover(returning: kept)
+        var unanswered = FolderRemover(directory: records, find: answering.find, locate: answering.locate, remove: { [hung] _ in
+            await hung.wait()
+            throw Refused()
+        })
+        unanswered.isUnsent = { $0.lastPathComponent == "unsent" }
+        let removing = Task { [unanswered, id] in try await unanswered.removeFolder(id: id, savingFiles: true) }
+        #expect(await eventually { hung.isReached })
+
+        #expect(await finishRemovals(existing: [id]).isEmpty)
+
+        #expect(recordCount == 1)
+        #expect(try copies().count == 1)
+        let traces = FolderRemover.traces(ofFolder: id, in: records)
+        #expect(traces.places == [folder.path(percentEncoded: false)] && traces.isUnanswered && traces.mayKeepFiles)
+        // The copies are set aside from the moment they are made.
+        #expect(traces.setAside.count == 1 && traces.setAside.first?.contains(".copies") == true)
+        // A record that is forgotten leaves what a wipe has to know.
+        let forgetting = base.appending(path: "forgetting")
+        try FileManager.default.copyItem(at: records, to: forgetting)
+        try FolderRemover.forgetRemovals(ofFolder: id, in: forgetting)
+        let left = FolderRemover.traces(ofFolder: id, in: forgetting)
+        #expect(left.places == traces.places && left.isUnanswered && left.mayKeepFiles)
+        // Another try reads the folder, and may not see what macOS has moved since.
+        _ = try await remove(remover(returning: kept))
+        #expect(try copies().count == 1)
+        hung.open()
+        _ = await removing.result
+    }
+
     @Test func anInterruptedRemovalIsFinishedAtTheNextLaunch() async throws {
         defer { finish() }
         try await interruptRemoval()

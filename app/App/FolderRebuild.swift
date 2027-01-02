@@ -7,14 +7,13 @@ import Foundation
 /// "Rebuild Finder Folder…" as the user does it: what is asked before, and what is said after.
 extension AccountRemoval {
     func rebuild(_ session: AccountSession, with actions: Actions) async {
-        guard !isAtWork else { return }
-        isAtWork = true
-        defer {
-            isAtWork = false
-            asking = nil
-            rebuilding = nil
-        }
         let id = session.id
+        guard !isAtWork, model.unfinishedFolders[id] == nil else { return }
+        atWork = id
+        defer {
+            // Another account can have taken over while macOS held up this one.
+            if atWork == id { (atWork, asking, removing, rebuilding) = (nil, nil, nil, nil) }
+        }
         model.holdOrders(of: id)
         // After the rebuild, or after the user decided against it.
         defer { Task { [model] in await model.releaseOrders(of: id) } }

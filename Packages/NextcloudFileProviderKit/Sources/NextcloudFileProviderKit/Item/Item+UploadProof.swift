@@ -150,7 +150,7 @@ extension Item {
         cancellation: NetworkOperationCancellation,
         taskHandler: @escaping @Sendable (URLSessionTask) -> Void
     ) async -> UploadVerification {
-        let temporaryFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let temporaryFile = dbManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporaryFile) }
         let ifMatch = "\"\(etag)\""
         let (_, response, downloadError) = await remoteInterface.downloadAsync(

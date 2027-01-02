@@ -37,7 +37,7 @@ extension Item {
               case let .resolved(remotePath) = await resolveTrashbinItemRemotePath(taskHandler: { _ in })
         else { return false }
 
-        let download = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let download = dbManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: download) }
         let progress = context.progress
         let error = await NetworkOperationCancellation(log: logger.log).run(progress: progress) { [self] cancellation in

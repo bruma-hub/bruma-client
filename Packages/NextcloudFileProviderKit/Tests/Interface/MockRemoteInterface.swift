@@ -606,6 +606,9 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
     public let chunkUploadBaseDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
 
+    /// Where the last upload in chunks was told to put them. The mock keeps its own directories.
+    public var lastChunkLocalDirectory: URL?
+
     /// Maps chunk upload identifiers to the directories used for their local chunk files.
     public var chunkUploadDirectories: [String: URL] = [:]
 
@@ -1066,6 +1069,7 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         localPath: String,
         remotePath: String,
         remoteChunkStoreFolderName: String,
+        localDirectory: URL = FileManager.default.temporaryDirectory,
         chunkSize: Int,
         remainingChunks: [RemoteFileChunk],
         creationDate: Date?,
@@ -1090,6 +1094,7 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         failure: UploadFailure?
     ) {
         chunkUploadOperationCount += 1
+        lastChunkLocalDirectory = localDirectory
         lastChunkedUploadOverwrite = overwrite
         lastChunkedUploadDestinationEtag = destinationEtag
         lastChunkUploadChecksumHeader = options.customHeader?["OC-Checksum"]
@@ -1241,13 +1246,17 @@ public class MockRemoteInterface: RemoteInterface, @unchecked Sendable {
         )
     }
 
-    public func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {
+    public func removeLocalChunk(
+        remoteChunkStoreFolderName: String, fileName: String, in _: URL = FileManager.default.temporaryDirectory
+    ) {
         let chunksDirectory = chunkUploadDirectories[remoteChunkStoreFolderName]
             ?? chunkUploadBaseDirectory.appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
         try? FileManager.default.removeItem(at: chunksDirectory.appendingPathComponent(fileName))
     }
 
-    public func removeLocalChunks(remoteChunkStoreFolderName: String) throws {
+    public func removeLocalChunks(
+        remoteChunkStoreFolderName: String, in _: URL = FileManager.default.temporaryDirectory
+    ) throws {
         if let removeLocalChunksError {
             throw removeLocalChunksError
         }

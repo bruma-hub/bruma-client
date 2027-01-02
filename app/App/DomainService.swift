@@ -14,12 +14,21 @@ protocol FolderService: Sendable {
     func folders() async throws -> [UUID: AccountFolder]
     func addFolder(id: UUID, displayName: String) async throws
     /// Keeps the files that were not uploaded yet. Throws without removing the folder if it cannot be read.
-    func removeFolder(id: UUID) async throws -> RemovedFolder
+    func removeFolder(id: UUID, asking: @escaping MacOSRequest) async throws -> RemovedFolder
     /// As `removeFolder`, for a folder that is added again: it also copies first what exists only on this Mac, and
     /// refuses a folder that is turned off.
-    func removeFolderToRebuild(id: UUID) async throws -> RemovedFolder
+    func removeFolderToRebuild(id: UUID, asking: @escaping MacOSRequest) async throws -> RemovedFolder
     /// Removes the folder with everything in it, also what was not uploaded. Only for a wipe the server ordered.
     func eraseFolder(id: UUID) async throws
+    /// Deletes what the app holds of earlier removals of the folder, also while macOS does not answer.
+    func forgetRemovals(ofFolder id: UUID) throws
+    func traces(ofFolder id: UUID) -> FolderTraces
+    func forgetTraces(ofFolder id: UUID) throws
+    /// Where the engine keeps its database of the folder.
+    func supportFilesPath(id: UUID) -> String
+    func erase(_ path: String) throws
+    /// False only if it is seen that nothing is there.
+    func isOnDisk(_ path: String) -> Bool
     /// The results of removals that an earlier run of the app did not finish or could not record.
     func finishRemovals(existing: Set<UUID>) async -> [RemovedFolder]
     /// To be called when the user can know the result; until then every launch returns it.
@@ -53,6 +62,12 @@ protocol FolderService: Sendable {
     func cancelDownload(at location: URL, within limit: Duration) async -> Bool
 }
 
+extension FolderService {
+    func removeFolder(id: UUID) async throws -> RemovedFolder {
+        try await removeFolder(id: id) { try await $0() }
+    }
+}
+
 /// What became of an item that the engine reported as excluded from sync.
 enum ReportedItemState { case excluded, synced, missing }
 
@@ -61,13 +76,24 @@ struct DomainService: FolderService {
     let removalsDirectory: URL
     let itemPaths = ItemPaths()
 
+    /// Longer than the limit after which the app says that macOS is slow, which is to be said first.
+    private static let listingLimit = Duration.seconds(120)
+
     func folders() async throws -> [UUID: AccountFolder] {
-        let folders = try await NSFileProviderManager.domains().compactMap { domain in
-            UUID(uuidString: domain.identifier.rawValue).map {
-                ($0, AccountFolder(domain: domain, isEnabled: domain.userEnabled))
+        try await Reply.value(within: Self.listingLimit) { reply in
+            NSFileProviderManager.getDomainsWithCompletionHandler { @Sendable domains, error in
+                if let error {
+                    reply.finish(.failure(error))
+                    return
+                }
+                let folders = domains.compactMap { domain in
+                    UUID(uuidString: domain.identifier.rawValue).map {
+                        ($0, AccountFolder(domain: domain, isEnabled: domain.userEnabled))
+                    }
+                }
+                reply.finish(.success(Dictionary(folders) { first, _ in first }))
             }
         }
-        return Dictionary(folders) { first, _ in first }
     }
 
     func addFolder(id: UUID, displayName: String) async throws {
@@ -79,10 +105,33 @@ struct DomainService: FolderService {
         try await NSFileProviderManager.add(domain)
     }
 
-    func removeFolder(id: UUID) async throws -> RemovedFolder { try await remover(of: id).removeFolder(id: id) }
+    func removeFolder(id: UUID, asking: @escaping MacOSRequest) async throws -> RemovedFolder {
+        try await remover(of: id).removeFolder(id: id, asking: asking)
+    }
 
-    func removeFolderToRebuild(id: UUID) async throws -> RemovedFolder {
-        try await remover(of: id).removeFolder(id: id, savingFiles: true)
+    func removeFolderToRebuild(id: UUID, asking: @escaping MacOSRequest) async throws -> RemovedFolder {
+        try await remover(of: id).removeFolder(id: id, savingFiles: true, asking: asking)
+    }
+
+    func traces(ofFolder id: UUID) -> FolderTraces { FolderRemover.traces(ofFolder: id, in: removalsDirectory) }
+
+    func forgetTraces(ofFolder id: UUID) throws {
+        try FolderRemover.forgetTraces(ofFolder: id, in: removalsDirectory)
+    }
+
+    func supportFilesPath(id: UUID) -> String {
+        supportDirectory.appending(path: id.uuidString).path(percentEncoded: false)
+    }
+
+    func erase(_ path: String) throws {
+        do {
+            try FileManager.default.removeItem(atPath: path)
+        } catch CocoaError.fileNoSuchFile {}
+    }
+
+    func isOnDisk(_ path: String) -> Bool {
+        var status = stat()
+        return lstat(path, &status) == 0 || errno != ENOENT
     }
 
     private func remover(of id: UUID) -> FolderRemover {
@@ -98,6 +147,10 @@ struct DomainService: FolderService {
         if let folder = try await folders()[id] {
             _ = try await NSFileProviderManager.remove(folder.domain, mode: .removeAll)
         }
+        try forgetRemovals(ofFolder: id)
+    }
+
+    func forgetRemovals(ofFolder id: UUID) throws {
         try FolderRemover.forgetRemovals(ofFolder: id, in: removalsDirectory)
     }
 
@@ -116,10 +169,7 @@ struct DomainService: FolderService {
     func deleteLogs(keeping ids: Set<UUID>) throws { try LeftoverLogs.delete(in: supportDirectory, keeping: ids) }
 
     func location(of folder: AccountFolder) async throws -> URL {
-        guard let manager = NSFileProviderManager(for: folder.domain) else {
-            throw NSFileProviderError(.providerNotFound)
-        }
-        return try await manager.getUserVisibleURL(for: .rootContainer)
+        try await Self.location(of: .rootContainer, in: manager(of: folder))
     }
 
     func changes() -> AsyncStream<Void> { Self.notifications(named: .fileProviderDomainDidChange) }

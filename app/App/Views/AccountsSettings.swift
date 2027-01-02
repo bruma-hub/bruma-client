@@ -15,6 +15,8 @@ struct AccountsContent {
         /// Nil before the server said it.
         var storage: Storage?
         var canRebuild = false
+        /// Said while macOS has not finished changing the folder.
+        var unfinished: String?
         /// What the checkbox shows; nil while it is not known.
         var keepsEverything: Bool?
         var isKeepingEverything = false
@@ -47,6 +49,7 @@ extension AccountsContent {
                 // The server is already named above the status.
                 detail: state == .signInRequired ? nil : StatusText.detail(state, progress: session.transfers, context: context),
                 needsAttention: session.needsAttention, storage: session.storage, canRebuild: session.folderState == .on && !session.isAnsweringDatabase,
+                unfinished: model.unfinishedFolders[session.id].map { RemovalPrompt.notFinished($0.change).message },
                 keepsEverything: session.folderState == .on ? session.requestedKeepsEverything ?? session.keepsEverything : nil,
                 isKeepingEverything: session.requestedKeepsEverything != nil, keepFailure: session.keepEverythingFailure,
                 kept: session.status.claimedKept.map(StatusText.kept)
@@ -54,9 +57,10 @@ extension AccountsContent {
         }
         problem = model.startupProblem
         isLoaded = model.isLoaded
-        self.removing = removing
+        func isWaitedFor(_ id: UUID) -> Bool { model.unfinishedFolders[id] == nil }
+        self.removing = removing.flatMap { isWaitedFor($0) ? $0 : nil }
         self.asking = asking
-        self.rebuilding = rebuilding
+        self.rebuilding = rebuilding.flatMap { isWaitedFor($0) ? $0 : nil }
     }
 }
 
@@ -138,7 +142,7 @@ struct AccountsSettings: View {
                 }
                 .help("Remove Account")
                 .accessibilityLabel("Remove Account")
-                .disabled(isChangingAnAccount)
+                .disabled(isChangingAnAccount || selected?.unfinished != nil)
             }
             .buttonStyle(.borderless)
             .padding(6)
@@ -163,6 +167,8 @@ struct AccountsSettings: View {
                             Text(content.asking == account.id ? "Asking your server…" : content.rebuilding == account.id ? "Rebuilding…" : "Removing…")
                         }
                     }
+                } else if let unfinished = account.unfinished {
+                    Text(unfinished).fixedSize(horizontal: false, vertical: true)
                 } else {
                     status(of: account)
                 }
@@ -178,7 +184,7 @@ struct AccountsSettings: View {
             Section {
                 LabeledContent("If files look missing or stuck") {
                     Button("Rebuild Finder Folder…") { actions.rebuild(account.id) }
-                        .disabled(!account.canRebuild || isChangingAnAccount)
+                        .disabled(!account.canRebuild || account.unfinished != nil || isChangingAnAccount)
                 }
             }
         }

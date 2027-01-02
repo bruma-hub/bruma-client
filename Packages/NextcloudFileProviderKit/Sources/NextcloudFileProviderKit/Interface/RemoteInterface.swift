@@ -47,6 +47,7 @@ public protocol RemoteInterface: Sendable {
         localPath: String,
         remotePath: String,
         remoteChunkStoreFolderName: String,
+        localDirectory: URL,
         chunkSize: Int,
         remainingChunks: [RemoteFileChunk],
         creationDate: Date?,
@@ -74,10 +75,10 @@ public protocol RemoteInterface: Sendable {
     /// Whether the server says that it no longer has the folder of an upload in chunks.
     func isUploadFolderGone(_ remoteChunkStoreFolderName: String, of account: Account) async -> Bool
 
-    func removeLocalChunks(remoteChunkStoreFolderName: String) throws
+    func removeLocalChunks(remoteChunkStoreFolderName: String, in localDirectory: URL) throws
 
     /// Remove one chunk which the server has confirmed. A failure leaves it to the removal of its folder.
-    func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String)
+    func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String, in localDirectory: URL)
 
     func move(
         remotePathSource: String,

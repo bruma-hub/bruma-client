@@ -953,7 +953,7 @@ public final class Item: NSObject, NSFileProviderItem, Sendable {
         }
 
         let fm = FileManager.default
-        let tempLocation = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let tempLocation = dbManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let coordinator = NSFileCoordinator()
         var readData: Data?
 

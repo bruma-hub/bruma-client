@@ -60,7 +60,7 @@ struct ClientApp: App {
         .restorationBehavior(.disabled)
         .commandsRemoved()
 
-        Window("Account Removal", id: "removal-result") {
+        Window(RemovalResultView.windowTitle, id: "removal-result") {
             LiveRemovalResult(removal: delegate.removal).showsInDock()
         }
         .windowResizability(.contentSize)
@@ -153,7 +153,10 @@ private struct LiveRemovalResult: View {
                 NSWorkspace.shared.activateFileViewerSelecting([location])
             }
             removal.answer(result, with: button)
-            if removal.results.isEmpty { dismissWindow(id: "removal-result") }
+        }
+        // Also when macOS answers after all, which takes the message back.
+        .onChange(of: removal.results.isEmpty) { _, isEmpty in
+            if isEmpty { dismissWindow(id: "removal-result") }
         }
     }
 }
@@ -276,6 +279,14 @@ private struct LiveSyncStatus: View {
     private var lock: InstanceLock?
     private var shareResponses: ShareResponses?
 
+    /// Copies of files an earlier run made to replace one, and did not delete because it ended in between.
+    private static func deleteLeftoverCopies() {
+        let items = (try? FileManager.default.contentsOfDirectory(at: .temporaryDirectory, includingPropertiesForKeys: nil)) ?? []
+        for item in items where UUID(uuidString: item.lastPathComponent) != nil {
+            try? FileManager.default.removeItem(at: item)
+        }
+    }
+
     func applicationDidFinishLaunching(_: Notification) {
         do {
             // Not LSMultipleInstancesProhibited: it also stops other users of this Mac. The lock is in the user's own container.
@@ -286,6 +297,7 @@ private struct LiveSyncStatus: View {
                 return
             }
             self.lock = lock
+            Self.deleteLeftoverCopies()
         } catch {
             // Not a reason to stay closed: the list is also checked before each save.
             Logger(subsystem: Bundle.main.bundleIdentifier ?? "", category: "ClientApp")

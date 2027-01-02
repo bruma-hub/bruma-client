@@ -128,6 +128,7 @@ extension NextcloudKit: RemoteInterface {
         localPath: String,
         remotePath: String,
         remoteChunkStoreFolderName: String = UUID().uuidString,
+        localDirectory: URL = FileManager.default.temporaryDirectory,
         chunkSize: Int,
         remainingChunks: [RemoteFileChunk],
         creationDate: Date? = nil,
@@ -209,7 +210,7 @@ extension NextcloudKit: RemoteInterface {
 
         let fm = FileManager.default
         let chunksOutputDirectoryUrl =
-            fm.temporaryDirectory.appendingPathComponent(remoteChunkStoreFolderName)
+            localDirectory.appendingPathComponent(remoteChunkStoreFolderName)
         do {
             try fm.createDirectory(at: chunksOutputDirectoryUrl, withIntermediateDirectories: true)
         } catch {
@@ -349,15 +350,17 @@ extension NextcloudKit: RemoteInterface {
         return await enumerate(remotePath: folder, depth: .target, account: account, options: .init(timeout: 60)).error.errorCode == 404
     }
 
-    public func removeLocalChunk(remoteChunkStoreFolderName: String, fileName: String) {
-        let chunksDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
+    public func removeLocalChunk(
+        remoteChunkStoreFolderName: String, fileName: String, in localDirectory: URL = FileManager.default.temporaryDirectory
+    ) {
+        let chunksDirectory = localDirectory.appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
         try? FileManager.default.removeItem(at: chunksDirectory.appendingPathComponent(fileName))
     }
 
-    public func removeLocalChunks(remoteChunkStoreFolderName: String) throws {
-        let chunksDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
+    public func removeLocalChunks(
+        remoteChunkStoreFolderName: String, in localDirectory: URL = FileManager.default.temporaryDirectory
+    ) throws {
+        let chunksDirectory = localDirectory.appendingPathComponent(remoteChunkStoreFolderName, isDirectory: true)
 
         do {
             try FileManager.default.removeItem(at: chunksDirectory)

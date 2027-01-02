@@ -112,7 +112,7 @@ extension Item {
             return matches
         }
 
-        let download = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let download = dbManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: download) }
         let error = await NetworkOperationCancellation(log: logger.log).run(progress: progress) { [self] cancellation -> NKError in
             let remotePath = metadata.remotePath()

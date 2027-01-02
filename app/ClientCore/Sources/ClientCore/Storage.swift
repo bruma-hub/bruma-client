@@ -14,15 +14,22 @@ public struct Storage: Equatable, Sendable {
         self.total = total
     }
 
-    /// From the quota properties of the top-level folder. The server sends a negative number for "not known" and "no limit".
+    /// From the quota properties of the top-level folder. The server sends a negative number for "not known" and "no limit",
+    /// and zero for a full account and for one over its limit, so that the total is not in these two numbers then.
     public init?(used: String?, available: String?) {
         guard let used = used.flatMap({ Int64($0) }), used >= 0 else { return nil }
         var total: Int64?
-        if let available = available.flatMap({ Int64($0) }), available >= 0 {
+        if let available = available.flatMap({ Int64($0) }), available > 0 {
             let (sum, isTooLarge) = used.addingReportingOverflow(available)
-            if !isTooLarge, sum > 0 { total = sum }
+            if !isTooLarge { total = sum }
         }
         self.init(used: used, total: total)
+    }
+
+    /// Whether only the account's quota can tell the total. "-1" to "-3" mean not known or no limit.
+    static func needsQuota(available: String?) -> Bool {
+        guard let available = available.flatMap({ Int64($0) }) else { return false }
+        return available == 0 || available < -3
     }
 
     /// For the gauge; nil when there is nothing to fill.

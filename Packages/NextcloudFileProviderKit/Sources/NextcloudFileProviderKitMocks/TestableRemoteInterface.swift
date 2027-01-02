@@ -53,6 +53,7 @@ public struct TestableRemoteInterface: RemoteInterface, @unchecked Sendable {
         localPath _: String,
         remotePath _: String,
         remoteChunkStoreFolderName _: String,
+        localDirectory _: URL,
         chunkSize _: Int,
         remainingChunks _: [RemoteFileChunk],
         creationDate _: Date?,
@@ -79,9 +80,9 @@ public struct TestableRemoteInterface: RemoteInterface, @unchecked Sendable {
         ("", nil, nil, .other(.invalidResponseError))
     }
 
-    public func removeLocalChunk(remoteChunkStoreFolderName _: String, fileName _: String) {}
+    public func removeLocalChunk(remoteChunkStoreFolderName _: String, fileName _: String, in _: URL) {}
 
-    public func removeLocalChunks(remoteChunkStoreFolderName _: String) throws {}
+    public func removeLocalChunks(remoteChunkStoreFolderName _: String, in _: URL) throws {}
 
     public func move(
         remotePathSource _: String,

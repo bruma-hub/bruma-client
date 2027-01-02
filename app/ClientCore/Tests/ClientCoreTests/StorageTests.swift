@@ -24,6 +24,13 @@ struct StorageTests {
         #expect(storage.text == "\(size(250)) used")
     }
 
+    /// The server says zero both for a full account and for one over its limit.
+    @Test func withNothingLeftTheTotalIsNotWhatIsUsed() throws {
+        let storage = try #require(Storage(used: "250", available: "0"))
+
+        #expect(storage.total == nil)
+    }
+
     @Test func aStorageOfNothingHasNoGauge() {
         #expect(Storage(used: "0", available: "0")?.fraction == nil)
     }

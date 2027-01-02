@@ -137,6 +137,17 @@ final class FakeFolders: FolderService {
         /// Of the next removal, to repeat one.
         var removalID: UUID?
         var whileAdding: (@Sendable () async -> Void)?
+        /// macOS at work on the removal of a folder, which a test can leave unanswered.
+        var whileRemoving: (@Sendable (UUID) async -> Void)?
+        /// Work of the app before macOS is asked for a removal.
+        var whileReadingItems: (@Sendable () async -> Void)?
+        /// What the records of removals say.
+        var traces: [UUID: FolderTraces] = [:]
+        var onDisk: Set<String> = []
+        /// A listing before a removal.
+        var whileFinding: (@Sendable () async -> Void)?
+        /// macOS answers a listing before a removal, or a removal, with an error.
+        var failsRemoval = false
         var beforeListing: (@Sendable () async -> Void)?
         var afterListing: (@Sendable () async -> Void)?
         var afterRemoving: (@Sendable () async -> Void)?
@@ -207,12 +218,37 @@ final class FakeFolders: FolderService {
         }
     }
 
-    func removeFolder(id: UUID) async throws -> RemovedFolder {
+    func removeFolder(id: UUID, asking: @escaping MacOSRequest) async throws -> RemovedFolder {
         journal.note("remove folder")
-        return try await remove(id: id)
+        return try await remove(id: id, asking: asking)
     }
 
-    private func remove(id: UUID) async throws -> RemovedFolder {
+    private func remove(id: UUID, asking: MacOSRequest) async throws -> RemovedFolder {
+        await state.withLock { $0.whileReadingItems }?()
+        let macOS = state.withLock { $0.whileRemoving }
+        let find = state.withLock { $0.whileFinding }
+        try await asking { await find?() }
+        if state.withLock({ $0.failsRemoval }) { throw CocoaError(.fileWriteUnknown) }
+        state.withLock {
+            var traces = $0.traces[id] ?? FolderTraces()
+            traces.isUnanswered = true
+            traces.mayKeepFiles = true
+            traces.places = ["/CloudStorage/\(id)"]
+            $0.traces[id] = traces
+        }
+        try await asking { await macOS?(id) }
+        if state.withLock({ $0.failsRemoval }) {
+            state.withLock {
+                $0.traces[id]?.isUnanswered = false
+                $0.traces[id]?.mayKeepFiles = false
+            }
+            throw CocoaError(.fileWriteUnknown)
+        }
+        state.withLock {
+            $0.traces[id]?.isUnanswered = false
+            $0.traces[id]?.mayKeepFiles = false
+            if let preserved = $0.preserved { $0.traces[id]?.setAside.append(preserved.path(percentEncoded: false)) }
+        }
         let removed = try state.withLock {
             if $0.refusesToRemove { throw Refused() }
             guard $0.enabled.removeValue(forKey: id) != nil else { return RemovedFolder(id: id, folderID: id, name: "") }
@@ -224,19 +260,33 @@ final class FakeFolders: FolderService {
         return removed
     }
 
-    func removeFolderToRebuild(id: UUID) async throws -> RemovedFolder {
+    func traces(ofFolder id: UUID) -> FolderTraces { state.withLock { $0.traces[id] ?? FolderTraces() } }
+    func isOnDisk(_ path: String) -> Bool {
+        state.withLock { $0.onDisk.contains(path) } || FileManager.default.fileExists(atPath: path)
+    }
+    func forgetTraces(ofFolder id: UUID) throws { state.withLock { $0.traces[id] = nil } }
+    func supportFilesPath(id: UUID) -> String { "/Support/\(id)" }
+    func erase(_ path: String) throws {
+        try FileManager.default.removeItem(atPath: path)
+        state.withLock { _ = $0.onDisk.remove(path) }
+    }
+
+    func removeFolderToRebuild(id: UUID, asking: @escaping MacOSRequest) async throws -> RemovedFolder {
         journal.note("remove folder to rebuild")
         if let failure = state.withLock({ $0.removalFailure }) { throw failure }
-        return try await remove(id: id)
+        return try await remove(id: id, asking: asking)
     }
 
     func eraseFolder(id: UUID) async throws {
         journal.note("erase folder")
+        await state.withLock { $0.whileRemoving }?(id)
         try state.withLock {
             if $0.refusesToRemove { throw Refused() }
             $0.enabled[id] = nil
         }
     }
+
+    func forgetRemovals(ofFolder _: UUID) throws { journal.note("forget removals") }
 
     func finishRemovals(existing: Set<UUID>) async -> [RemovedFolder] {
         state.withLock { state in state.unfinished.filter { !existing.contains($0.folderID) && !state.forgotten.contains($0.id) } }
@@ -1011,6 +1061,8 @@ final class SavedDeletionWarning: Sendable {
     let pushClock = FakeClock()
     let shareClock = FakeClock()
     let lookClock = FakeClock()
+    /// The limit for what macOS does with a folder.
+    let folderClock = FakeClock()
     let notifier = FakeNotifier()
     var seenShares: SeenShares { SeenShares(fileURL: directory.appending(path: "SeenShares.json")) }
     let push = FakePush()
@@ -1079,6 +1131,7 @@ final class SavedDeletionWarning: Sendable {
             saveKeepsChangesOnWipe: { [savedKeepsChanges] in savedKeepsChanges.value = $0 },
             sleepBetweenWipeChecks: { [wipeClock] in await wipeClock.sleep($0) },
             sleepBeforeGivingUpOnRemovalQuestion: { [questionClock] in await questionClock.sleep($0) },
+            sleepBeforeSayingMacOSIsSlow: { [folderClock] in await folderClock.sleep($0) },
             openPushSocket: { [push] _ throws(ServerError) in push.open() },
             systemSleep: { [push] in push.systemSleep() },
             sleepForPush: { [pushClock] in await pushClock.sleep($0) }, pushJitter: { 1 },

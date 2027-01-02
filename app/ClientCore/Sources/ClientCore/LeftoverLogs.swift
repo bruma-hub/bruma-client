@@ -10,7 +10,7 @@ public enum LeftoverLogs {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
         for name in names {
             guard let id = UUID(uuidString: name), !ids.contains(id) else { continue }
-            for leftover in ["Logs", "recent.json"] {
+            for leftover in ["Logs", "recent.json", "tmp"] {
                 do {
                     try FileManager.default.removeItem(at: directory.appending(path: "\(name)/\(leftover)"))
                 } catch CocoaError.fileNoSuchFile {}

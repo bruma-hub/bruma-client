@@ -124,7 +124,8 @@ import OSLog
     ///
     let ncKit: NextcloudKit
     /// For every request to the server. ``ncKit`` itself only keeps the sessions.
-    var remote: RateLimitedRemote { RateLimitedRemote(ncKit, limit: rateLimit) }
+    var remote: RateLimitedRemote { RateLimitedRemote(ncKit, limit: rateLimit, requests: runningRequests) }
+    let runningRequests = RunningRequests()
     private let rateLimit: RateLimit
     let databaseDirectory: URL?
     /// Why the database cannot be used. It is kept in memory only, because the files tell it again.
@@ -231,6 +232,8 @@ import OSLog
         // `NSFileProviderManager.add(_:, completionHandler:)`. The system will then launch the
         // application extension process, call `FileProviderExtension.init(domain:)` to instantiate
         // the extension for that domain, and call methods on the instance.
+        // Here, before macOS has asked anything of this process.
+        removeTemporaryFiles(in: FileManager.default.temporaryDirectory, createdBefore: TemporaryFilesUse.shared.oldestStart, everything: true)
         self.init(domain: domain, ncKit: .shared)
     }
 
@@ -1448,6 +1451,7 @@ import OSLog
             createUploadJournalCleanup.setDatabase(nil)
             ncKit.appendSession(account: account, userAgent: userAgent)
             ncAccount = account
+            runningRequests.open()
             isPasswordSaved = passwordWasSaved
 
             return nil
@@ -1806,6 +1810,7 @@ import OSLog
         // TODO: Record initial creations before their upload, so that startup cleanup keeps their chunks.
         // With a database already in use, as for a new password, an upload can be running.
         if dbManager == nil {
+            removeTemporaryFiles(in: database.temporaryDirectory, createdBefore: TemporaryFilesUse.shared.oldestStart)
             cleanupAbandonedChunkUploads(
                 usingRemoteInterface: remote,
                 dbManager: database,

@@ -428,7 +428,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         let itemIdentifier = UUID().uuidString
         let modificationDate = Date(timeIntervalSince1970: 1_700_000_000)
         let uploadId = chunkUploadIdentifier(forItemWithIdentifier: itemIdentifier, fileSize: Int64(data.count), modificationDate: modificationDate)
-        let chunksDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(uploadId, isDirectory: true)
+        let chunksDirectory = Self.dbManager.temporaryDirectory.appendingPathComponent(uploadId, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: chunksDirectory) }
         let progress = Progress()
         let (putTasks, taskEvents) = AsyncStream<URLSessionTask>.makeStream()

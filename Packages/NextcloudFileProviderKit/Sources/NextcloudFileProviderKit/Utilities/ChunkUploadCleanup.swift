@@ -68,7 +68,7 @@ func removeLocalChunkUpload(
                 // Nothing remains to clean up.
             }
         } else {
-            try remoteInterface.removeLocalChunks(remoteChunkStoreFolderName: uploadIdentifier)
+            try remoteInterface.removeLocalChunks(remoteChunkStoreFolderName: uploadIdentifier, in: dbManager.temporaryDirectory)
         }
     } catch {
         logger.error(
@@ -108,7 +108,7 @@ private func discardChunkUploads(
 ) {
     for uploadIdentifier in uploadIdentifiers {
         do {
-            try remoteInterface.removeLocalChunks(remoteChunkStoreFolderName: uploadIdentifier)
+            try remoteInterface.removeLocalChunks(remoteChunkStoreFolderName: uploadIdentifier, in: dbManager.temporaryDirectory)
         } catch {
             logger.error(
                 "Could not remove abandoned local chunks.",

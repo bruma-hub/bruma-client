@@ -225,6 +225,7 @@ targets:
       - App/ReportModel.swift
       - App/ShareNotifier.swift
       - App/SystemSleep.swift
+      - App/Views/RemovalResultView.swift
       - ShareUI/ShareModel.swift
     dependencies:
       - package: ClientCore

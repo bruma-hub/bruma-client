@@ -4,6 +4,7 @@
 import ClientCore
 import Foundation
 import OSLog
+import Synchronization
 
 struct RemovedFolder: Equatable, Sendable {
     /// Of the removal. The same folder can be removed again after an interruption.
@@ -24,6 +25,38 @@ struct RemovedFolder: Equatable, Sendable {
     var holdsNoFiles = false
 
     var hasNothingToTell: Bool { preserved == nil && separateItems == nil && lostItems.isEmpty && notes.isEmpty }
+}
+
+/// Wraps the request to macOS itself, so that only the wait for it is timed and not the work around it.
+typealias MacOSRequest = @Sendable (_ request: @escaping @Sendable () async throws -> Void) async throws -> Void
+
+/// The answer of a request made through a `MacOSRequest`.
+func timed<Value: Sendable>(
+    _ asking: MacOSRequest, _ request: @escaping @Sendable () async throws -> Value
+) async throws -> Value {
+    let answer = Answer<Value>()
+    try await asking {
+        let value = try await request()
+        answer.value.withLock { $0 = value }
+    }
+    guard let value = answer.value.withLock({ $0 }) else { throw CancellationError() }
+    return value
+}
+
+private final class Answer<Value: Sendable>: Sendable {
+    let value = Mutex<Value?>(nil)
+}
+
+/// What the records of removals say of a folder.
+struct FolderTraces: Equatable, Sendable {
+    /// Where the folder has been.
+    var places: [String] = []
+    /// macOS was asked to remove it and did not answer.
+    var isUnanswered = false
+    /// That request keeps files, and the folder held some not uploaded, or could not be checked.
+    var mayKeepFiles = false
+    /// Everywhere removals have put something of the folder: what macOS preserved and Bruma's own copies.
+    var setAside: [String] = []
 }
 
 /// The folder and its account stay.
@@ -72,9 +105,11 @@ struct FolderRemover: Sendable {
 
     /// - Parameter savingFiles: Copies the files which exist only on this Mac before the removal, and puts back what
     ///   macOS did not keep. The folder then has to be turned on.
-    @concurrent func removeFolder(id: UUID, savingFiles: Bool = false) async throws -> RemovedFolder {
+    @concurrent func removeFolder(
+        id: UUID, savingFiles: Bool = false, asking: MacOSRequest = { try await $0() }
+    ) async throws -> RemovedFolder {
         let earlier = Removal.saved(in: directory).filter { $0.folderID == id }
-        guard let folder = try await find() else {
+        guard let folder = try await timed(asking, { [find] in try await find() }) else {
             // An earlier try failed although the folder was gone.
             var unfinished = earlier.first { $0.step == .planned } ?? earlier.first
             return unfinished?.finish(in: directory) ?? RemovedFolder(id: UUID(), folderID: id, name: "")
@@ -84,9 +119,17 @@ struct FolderRemover: Sendable {
         let copies = Removal.copies(of: removalID, in: directory)
         var isPlanned = false
         defer { if !isPlanned { try? FileManager.default.removeItem(at: copies) } }
-        // macOS does not say where a folder is that is turned off.
-        let items = folder.isEnabled ? try await readItems(of: folder, copyingTo: savingFiles ? copies : nil) : nil
+        // macOS may not say where a folder is that is turned off.
+        var location: URL?
+        var items: UnpreservedItems?
+        if folder.isEnabled {
+            (items, location) = try await readItems(of: folder, copyingTo: savingFiles ? copies : nil)
+        } else {
+            location = try? await locate(folder)
+        }
         var removal = Removal(id: removalID, folderID: id, name: folder.domain.displayName, items: items)
+        removal.folderPath = location?.path(percentEncoded: false)
+        removal.isUnanswered = true
         do {
             try removal.save(in: directory)
         } catch {
@@ -95,17 +138,48 @@ struct FolderRemover: Sendable {
         isPlanned = true
         // If what the folder holds was read again, the earlier records of it have nothing this one lacks.
         if items != nil {
-            for failed in earlier where failed.step == .planned { try? Self.forgetRemoval(failed.id, in: directory) }
+            // Not of one macOS never answered: it may have moved files which this reading did not see.
+            for failed in earlier where failed.step == .planned && failed.isUnanswered != true {
+                try? Self.forgetRemoval(failed.id, in: directory)
+            }
         }
         // If this fails the record stays, because the folder can be gone all the same. The next try or launch knows.
-        removal.location = try await remove(folder)
+        do {
+            removal.location = try await timed(asking) { [remove] in try await remove(folder) }
+        } catch {
+            KeptTraces.noteAnswer(to: removal.id, ofFolder: id, in: directory)
+            removal.isUnanswered = nil
+            try? removal.save(in: directory)
+            throw error
+        }
+        // A wipe can have forgotten the record meanwhile, and noted that it was not answered.
+        KeptTraces.noteAnswer(to: removal.id, ofFolder: id, in: directory)
+        removal.isUnanswered = nil
         removal.step = .removed
         // The folder is gone, so a failure can only cost what an interruption from here on loses.
         try? removal.save(in: directory)
         return removal.finish(in: directory) ?? RemovedFolder(id: removal.id, folderID: id, name: removal.name)
     }
 
-    private func readItems(of folder: AccountFolder, copyingTo copies: URL?) async throws -> UnpreservedItems {
+    static func traces(ofFolder id: UUID, in directory: URL) -> FolderTraces {
+        let removals = Removal.saved(in: directory).filter { $0.folderID == id }
+        let kept = KeptTraces.saved(ofFolder: id, in: directory)
+        let unanswered = removals.filter { $0.isUnanswered == true }
+        return FolderTraces(
+            places: removals.compactMap(\.folderPath) + kept.places,
+            isUnanswered: !unanswered.isEmpty || !kept.unanswered.isEmpty,
+            mayKeepFiles: unanswered.contains(where: \.mayHoldFiles) || kept.unanswered.values.contains(true),
+            setAside: kept.setAside + removals.flatMap { $0.setAside(in: directory) }
+        )
+    }
+
+    static func forgetTraces(ofFolder id: UUID, in directory: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: KeptTraces.file(ofFolder: id, in: directory))
+        } catch CocoaError.fileNoSuchFile {}
+    }
+
+    private func readItems(of folder: AccountFolder, copyingTo copies: URL?) async throws -> (UnpreservedItems, URL) {
         let location: URL
         do {
             location = try await locate(folder)
@@ -132,7 +206,7 @@ struct FolderRemover: Sendable {
                     throw FolderRemovalError.notCopied(path: error.path)
                 }
             }
-            return items
+            return (items, location)
         }
     }
 
@@ -142,7 +216,8 @@ struct FolderRemover: Sendable {
         return Removal.saved(in: directory).compactMap { saved in
             var removal = saved
             if removal.step == .planned, existing.contains(removal.folderID) {
-                try? forgetRemoval(removal.id, in: directory)
+                // macOS can still remove a folder it was asked to remove, so its copies stay until it is read again.
+                if removal.isUnanswered != true { try? forgetRemoval(removal.id, in: directory) }
                 return nil
             }
             return removal.finish(in: directory)
@@ -155,6 +230,8 @@ struct FolderRemover: Sendable {
     }
 
     static func forgetRemoval(_ id: UUID, in directory: URL) throws {
+        // What a later wipe has to know stays; without it the record is not deleted.
+        try Removal.saved(in: directory).first { $0.id == id }?.keepTraces(in: directory)
         for item in [Removal.copies(of: id, in: directory), Removal.file(of: id, in: directory)] {
             do {
                 try FileManager.default.removeItem(at: item)
@@ -181,6 +258,10 @@ private struct Removal: Codable {
     /// Nil if macOS returned none, or is not known.
     var location: URL?
     var step = Step.planned
+    /// macOS was asked to remove the folder and has not answered.
+    var isUnanswered: Bool?
+    /// Of the folder itself, to see on disk whether it is gone.
+    var folderPath: String?
     // Known when finished.
     private var separateItems: URL?
     private var lostItems: [String] = []
@@ -197,6 +278,29 @@ private struct Removal: Codable {
     }
 
     static func file(of id: UUID, in directory: URL) -> URL { directory.appending(path: "\(id.uuidString).json") }
+
+    var mayHoldFiles: Bool { items?.files?.isEmpty != true }
+
+    /// Where something of the folder can be, besides the folder itself.
+    func setAside(in directory: URL) -> [String] {
+        let own = [
+            Self.copies(of: id, in: directory), directory.appending(path: "\(id.uuidString).unplaced"),
+            directory.appending(path: id.uuidString),
+        ].filter { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+        return (own + [location, separateItems].compactMap(\.self)).map { $0.path(percentEncoded: false) }
+    }
+
+    func keepTraces(in directory: URL) throws {
+        var kept = KeptTraces.saved(ofFolder: folderID, in: directory)
+        let before = kept
+        kept.setAside += setAside(in: directory).filter { !kept.setAside.contains($0) }
+        // Without an answer of macOS, the folder can still be where it was.
+        if isUnanswered == true || step == .gone, let folderPath, !kept.places.contains(folderPath) {
+            kept.places.append(folderPath)
+        }
+        if isUnanswered == true { kept.unanswered[id] = mayHoldFiles }
+        if kept != before { try kept.save(ofFolder: folderID, in: directory) }
+    }
 
     /// Where the files are copied before the removal.
     static func copies(of id: UUID, in directory: URL) -> URL { directory.appending(path: "\(id.uuidString).copies") }
@@ -282,6 +386,31 @@ private struct Removal: Codable {
             try? save(in: directory)
         }
         return removed
+    }
+}
+
+/// What stays known of a folder's removals when their records are forgotten, for a wipe ordered later.
+private struct KeptTraces: Codable, Equatable {
+    var setAside: [String] = []
+    /// Of the folder itself; checked, never erased.
+    var places: [String] = []
+    /// Removals which macOS did not answer, and whether they may have kept files.
+    var unanswered: [UUID: Bool] = [:]
+
+    static func file(ofFolder id: UUID, in directory: URL) -> URL { directory.appending(path: "\(id.uuidString).traces") }
+
+    static func saved(ofFolder id: UUID, in directory: URL) -> KeptTraces {
+        let data = try? Data(contentsOf: file(ofFolder: id, in: directory))
+        return data.flatMap { try? JSONDecoder().decode(KeptTraces.self, from: $0) } ?? KeptTraces()
+    }
+
+    static func noteAnswer(to removal: UUID, ofFolder id: UUID, in directory: URL) {
+        var kept = saved(ofFolder: id, in: directory)
+        if kept.unanswered.removeValue(forKey: removal) != nil { try? kept.save(ofFolder: id, in: directory) }
+    }
+
+    func save(ofFolder id: UUID, in directory: URL) throws {
+        try JSONEncoder().encode(self).write(to: Self.file(ofFolder: id, in: directory), options: .atomic)
     }
 }
 

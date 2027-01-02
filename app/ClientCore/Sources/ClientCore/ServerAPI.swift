@@ -60,9 +60,29 @@ public struct ServerAPI: Sendable {
         }
         let etag = value(of: "getetag")?.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) ?? ""
         guard !etag.isEmpty else { throw .unexpectedResponse(status) }
-        return RootFolder(
-            etag: etag, storage: Storage(used: value(of: "quota-used-bytes"), available: value(of: "quota-available-bytes"))
-        )
+        let available = value(of: "quota-available-bytes")
+        var storage = Storage(used: value(of: "quota-used-bytes"), available: available)
+        if let full = storage, Storage.needsQuota(available: available) {
+            // Without an answer there is no news, and what was shown stays.
+            storage = await quota().map { Storage(used: full.used, total: $0 > 0 ? $0 : nil) }
+        }
+        return RootFolder(etag: etag, storage: storage)
+    }
+
+    /// The account's limit, not positive without one; nil if the server does not say.
+    private func quota() async -> Int64? {
+        struct Response: Decodable {
+            struct OCS: Decodable { let data: User }
+            struct User: Decodable { let quota: Quota }
+            struct Quota: Decodable { let quota: Int64 }
+            let ocs: OCS
+        }
+        let url = server.appending(path: "ocs/v2.php/cloud/user")
+            .appending(queryItems: [URLQueryItem(name: "format", value: "json")])
+        guard let (body, _) = try? await http.successfulResponse(to: request("GET", url)),
+              let quota = try? JSONDecoder().decode(Response.self, from: body).ocs.data.quota.quota
+        else { return nil }
+        return quota
     }
 
     /// Where the server's push messages for files are, `nil` if it has none that may be used.

@@ -343,7 +343,7 @@ public extension Item {
         }
 
         // Give each fetch its own destination so cleanup cannot remove another fetch's contents.
-        let localPath = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let localPath = dbManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let operation = DownloadOperation(ocId: ocId, cancellation: cancellation, log: logger.log)
         guard var updatedMetadata = dbManager.beginDownload(operation) else {
             logger.error("Could not acquire updated metadata, unable to update item status to downloading.", [.item: itemIdentifier])

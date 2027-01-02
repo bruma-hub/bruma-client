@@ -45,6 +45,8 @@ struct AccountServices {
     var sleepBetweenWipeChecks: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The limit for the question a removal by hand asks first.
     var sleepBeforeGivingUpOnRemovalQuestion: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// The limit after which a request about a folder counts as one macOS may never answer.
+    var sleepBeforeSayingMacOSIsSlow: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     let openPushSocket: @Sendable (URL) async throws(ServerError) -> any PushSocket
     let systemSleep: @MainActor () -> AsyncStream<SystemSleep>
     var sleepForPush: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0, tolerance: $0 / 10) }
@@ -297,6 +299,13 @@ struct AccountServices {
         stop()
         isSignInRequired = false
         work = Task { await keepConnected() }
+        watchForWipes()
+        await refreshFolder()
+    }
+
+    /// Also for a stopped session, whose account can still be ordered wiped while macOS holds up its folder.
+    func watchForWipes() {
+        wipeWatch?.cancel()
         wipeWatch = Task { [weak self, sleep = services.sleepBetweenWipeChecks] in
             var pause = Self.firstWipeWatch
             while !Task.isCancelled {
@@ -306,7 +315,6 @@ struct AccountServices {
                 await self?.watchForWipe()
             }
         }
-        await refreshFolder()
     }
 
     func stop() {
@@ -765,7 +773,7 @@ struct AccountServices {
 
     /// A folder that is turned off or missing, or paused, is not checked for changes, so nothing else would hear of an order.
     private func watchForWipe() async {
-        guard !isFolderEnabled || mustBePaused || isMonitoringHeld else { return }
+        guard !isStarted || !isFolderEnabled || mustBePaused || isMonitoringHeld else { return }
         if !isSignInRequired {
             do {
                 guard let password = try await savedPassword() else { return }

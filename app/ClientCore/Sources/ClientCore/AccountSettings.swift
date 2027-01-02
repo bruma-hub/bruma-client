@@ -47,6 +47,11 @@ public enum AccountButton: Sendable {
     }
 }
 
+/// What was asked of macOS about an account's folder in Finder.
+public enum FolderChange: Equatable, Sendable, CaseIterable {
+    case removal, rebuild, adding, wipe
+}
+
 /// What is asked or said when an account is removed.
 public struct RemovalPrompt: Equatable, Sendable {
     public enum Button: Sendable {
@@ -142,7 +147,7 @@ public struct RemovalPrompt: Equatable, Sendable {
     /// What there is to say once a wipe removed the account from this Mac.
     public static func wiped(
         name: String, server: String, keptChanges: Bool, outcome: PendingWipe.Outcome?, isReported: Bool = true,
-        followsDamagedList: Bool = false
+        followsDamagedList: Bool = false, isPasswordDeleted: Bool = false
     ) -> String {
         var sentences = ["Your server ordered the account “\(name) — \(server)” to be wiped from this Mac. Its folder in Finder was removed."]
         if followsDamagedList {
@@ -161,10 +166,41 @@ public struct RemovalPrompt: Equatable, Sendable {
         } else {
             sentences.append("Bruma does not know whether files that were not uploaded were kept. Look for a folder of this account in ~/Library/CloudStorage.")
         }
-        if !isReported {
+        // A download which ends early can leave its part where only the extension can reach.
+        sentences.append("If a download was cut off, part of that file can remain in a temporary folder that Bruma cannot reach, until macOS empties it.")
+        if isPasswordDeleted {
+            sentences.append("The server was not told that the wipe is done, because Bruma deleted the app password while it waited for macOS.")
+        } else if !isReported {
             sentences.append("The server was not told that the wipe is done, because a copy of the app password may be left on this Mac.")
         }
         return sentences.joined(separator: " ")
+    }
+
+    /// While macOS does not answer about a folder. The app goes on waiting, and picks it up after a restart.
+    public static func notFinished(_ change: FolderChange) -> RemovalPrompt {
+        let (title, message) = switch change {
+            case .removal:
+                ("Remove Account", "macOS has not finished removing the folder. Restart your Mac. If the account is still listed then, remove it again. Until macOS finishes, files that were not uploaded stay in the folder in Finder.")
+            case .rebuild:
+                ("Rebuild Finder Folder", "macOS has not finished removing the folder. Restart your Mac. If the old folder is still there then, choose Rebuild Finder Folder again. Until macOS finishes, files that were not uploaded stay in the folder in Finder, and Bruma keeps a copy of those it found.")
+            case .adding:
+                ("Finder Folder", "macOS has not finished setting up the account’s folder in Finder. Restart your Mac. Bruma tries again then.")
+            case .wipe:
+                ("Account removed by your server", "macOS has not finished removing the folder of this account, which your server ordered to be wiped, so files can still be in it. Bruma deletes its app password and what it keeps itself without waiting. The server is told that the wipe is done once the folder is gone, but not if Bruma is quit or the Mac restarted first. Restart your Mac. Bruma tries again then.")
+        }
+        return RemovalPrompt(title: title, message: message, buttons: [.ok])
+    }
+
+    /// A wipe that cannot be seen to be done. Without `places`, nobody knows where the folder was.
+    public static func wipeNotDone(places: [String], mayHaveKeptFiles: Bool) -> String {
+        let left = if !places.isEmpty {
+            "\(places.map { "“\($0)”" }.joined(separator: ", ")) is still on this Mac, because it could not be removed. Delete it yourself if it stays."
+        } else if mayHaveKeptFiles {
+            "macOS did not answer an earlier request to remove its folder that keeps files not yet uploaded. It can have put them in another folder, which Bruma cannot see. Look in your home folder and delete what is left of this account."
+        } else {
+            "macOS did not answer the request to remove its folder, and Bruma does not know where the folder is, so it cannot see that it is gone."
+        }
+        return "Your server ordered this account to be wiped from this Mac, which is not done yet. \(left) Bruma tries again, also each time it starts, and does not tell the server before it has seen that the folder is gone."
     }
 
     public static func wipeNotice(_ message: String, location: URL?) -> RemovalPrompt {

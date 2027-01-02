@@ -98,6 +98,16 @@ public final class FilesDatabaseManager: Sendable {
     /// The settings of the domain.
     let domainDefaults: FileProviderDomainDefaults
 
+    /// For files with the contents of items. It lies in the domain's directory of the app group, so that the app erases
+    /// them with the account, also when no extension runs.
+    var temporaryDirectory: URL {
+        let parent = databaseURL?.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory
+        let directory = parent.appendingPathComponent("tmp", isDirectory: true)
+        // A failure shows when a file is written there.
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
     /// See ``whenFolderCountsChange(_:)``.
     let folderCountHandler = OSAllocatedUnfairLock<(@Sendable (Set<String>) -> Void)?>(initialState: nil)
 

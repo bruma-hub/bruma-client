@@ -23,27 +23,36 @@ import OSLog
         var account = ""
         /// The listed messages this one stands for.
         var records: [PreservedFiles.ID] = []
+        var date = Date.now
     }
 
+    /// The oldest first.
     var results: [Result] {
-        model.wipeNotices.map {
+        let wipes = model.wipeNotices.map {
             Result(
                 id: $0.id, prompt: .wipeNotice($0.message ?? "", location: $0.location), location: $0.location,
-                account: "\($0.accountName) — \($0.server ?? "")", records: [$0.id]
+                account: "\($0.accountName) — \($0.server ?? "")", records: [$0.id], date: $0.date
             )
-        } + removalResults
+        }
+        let unfinished = model.unfinishedFolders.values.filter { !acknowledged.contains($0.id) }.map {
+            Result(id: $0.id, prompt: .notFinished($0.change), location: nil, account: $0.account, date: $0.date)
+        }
+        return (wipes + unfinished + removalResults).sorted { $0.date < $1.date }
     }
 
+    private var acknowledged: Set<UUID> = []
     private var removalResults: [Result] = []
 
     /// The account being removed, after the user said so.
-    private(set) var removing: Account.ID?
+    var removing: Account.ID?
     /// The account whose server is being asked before the removal.
     var asking: Account.ID?
     /// The account whose folder is being rebuilt.
     var rebuilding: Account.ID?
     // Shared with the rebuild, so that only one of them works at a time.
-    @ObservationIgnored var isAtWork = false
+    @ObservationIgnored var atWork: Account.ID?
+    /// An account whose folder macOS holds up does not keep the others waiting.
+    var isAtWork: Bool { atWork.map { !model.heldUp.contains($0) } ?? false }
     @ObservationIgnored let model: AppModel
 
     init(model: AppModel) {
@@ -62,17 +71,18 @@ import OSLog
                 }
             }
         }
+        if model.unfinishedFolders.values.contains(where: { $0.id == result.id }) { acknowledged.insert(result.id) }
         removalResults.removeAll { $0.id == result.id }
     }
 
     func remove(_ session: AccountSession, with actions: Actions) async {
-        guard !isAtWork else { return }
-        isAtWork = true
-        defer {
-            isAtWork = false
-            removing = nil
-        }
         let id = session.id
+        guard !isAtWork, model.unfinishedFolders[id] == nil else { return }
+        atWork = id
+        defer {
+            // Another account can have taken over while macOS held up this one.
+            if atWork == id { (atWork, asking, removing, rebuilding) = (nil, nil, nil, nil) }
+        }
         model.holdOrders(of: id)
         // After the removal, or after the user decided against it.
         defer { Task { [model] in await model.releaseOrders(of: id) } }

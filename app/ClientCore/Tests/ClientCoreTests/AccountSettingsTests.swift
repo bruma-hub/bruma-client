@@ -32,6 +32,11 @@ struct AccountSettingsTests {
         #expect(prompt.buttons == [.openSystemSettings, .openFinder, .remove, .cancel])
     }
 
+    @Test(arguments: [false, true]) func aWipeSaysThatPartOfACutOffDownloadCanRemain(keeps: Bool) {
+        let message = RemovalPrompt.wiped(name: "Ana Ruiz", server: "cloud.example.com", keptChanges: keeps, outcome: .init(preserved: nil))
+        #expect(message.contains("If a download was cut off, part of that file can remain in a temporary folder that Bruma cannot reach, until macOS empties it."))
+    }
+
     @Test func aWipeSaysWhatWasKeptOnlyWhenItIsKnown() {
         func message(_ outcome: PendingWipe.Outcome?, keeps: Bool = true) -> String {
             RemovalPrompt.wiped(name: "Ana Ruiz", server: "cloud.example.com", keptChanges: keeps, outcome: outcome)

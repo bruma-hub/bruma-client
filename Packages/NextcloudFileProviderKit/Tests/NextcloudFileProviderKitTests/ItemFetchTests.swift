@@ -25,7 +25,7 @@ final class ItemFetchTests: NextcloudFileProviderKitTestCase {
     }
 
     private func directoryDownloadDestination(remoteInterface: MockRemoteInterface) -> URL? {
-        let temporaryDirectory = FileManager.default.temporaryDirectory
+        let temporaryDirectory = Self.dbManager.temporaryDirectory
         guard let destination = remoteInterface.downloadDestinationURL,
               destination.path.hasPrefix(temporaryDirectory.path)
         else { return nil }

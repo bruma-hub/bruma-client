@@ -597,6 +597,7 @@ private func performUpload(
         localPath: localFilePath,
         remotePath: chunkDestination,
         remoteChunkStoreFolderName: chunkUploadId,
+        localDirectory: dbManager.temporaryDirectory,
         chunkSize: chunkSize,
         remainingChunks: remainingChunks,
         creationDate: creationDate,
@@ -641,7 +642,9 @@ private func performUpload(
 
             // A chunk which is still recorded is read again when the upload resumes.
             if isForgotten {
-                remoteInterface.removeLocalChunk(remoteChunkStoreFolderName: chunkUploadId, fileName: chunk.fileName)
+                remoteInterface.removeLocalChunk(
+                    remoteChunkStoreFolderName: chunkUploadId, fileName: chunk.fileName, in: dbManager.temporaryDirectory
+                )
             }
         }
     )

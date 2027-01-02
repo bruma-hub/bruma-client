@@ -35,8 +35,20 @@ public struct PendingWipe: Codable, Equatable, Sendable {
     public var outcome: Outcome?
     /// The extension could be asked and did not delete its copy of the password, so the wipe is not complete.
     public var mayKeepExtensionPassword = false
+    /// The app deleted its password while macOS held up the folder, so the server cannot be told.
+    public var isPasswordDeleted: Bool?
+    /// Where the folder, or what has to be erased with it, has been. The wipe is done only once nothing is there.
+    public var places: [String]?
+    /// macOS was asked to remove the folder and has not answered, so a list without it proves nothing.
+    public var isRemovalUnanswered: Bool?
+    /// A removal that keeps files was not answered, so macOS can have put them where nobody looks.
+    public var mayHaveKeptFiles: Bool?
     /// Nothing of the account is left to remove; only the server may still have to hear it.
     public var isWiped = false
+
+    public mutating func addPlace(_ path: String) {
+        if places?.contains(path) != true { places = (places ?? []) + [path] }
+    }
 
     public init(account: Account, keepsChanges: Bool, followsDamagedList: Bool = false) {
         self.account = account

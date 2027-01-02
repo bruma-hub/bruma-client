@@ -28,10 +28,15 @@ public struct ShareSheetInfo: Codable, Equatable, Sendable {
     public var minimumSearchLength: Int
     /// How many shares of the item are of kinds the sheet does not manage. It must not look unshared when this is not 0.
     public var otherShares: Int
+    /// What "Allow editing" starts as for a new person or group.
+    public var newShareAllowsEditing: Bool
+    /// The item's page on the server.
+    public var browserLink: String?
 
     public init(
         name: String, isFolder: Bool, canShare: Bool, linkAllowed: Bool, editingAllowed: Bool,
-        passwordEnforced: Bool, expiryEnforced: Bool, expiryDays: Int?, minimumSearchLength: Int, linkEditingAllowed: Bool? = nil, otherShares: Int = 0
+        passwordEnforced: Bool, expiryEnforced: Bool, expiryDays: Int?, minimumSearchLength: Int, linkEditingAllowed: Bool? = nil, otherShares: Int = 0,
+        newShareAllowsEditing: Bool? = nil, browserLink: String? = nil
     ) {
         self.name = name
         self.isFolder = isFolder
@@ -44,6 +49,8 @@ public struct ShareSheetInfo: Codable, Equatable, Sendable {
         self.expiryDays = expiryDays
         self.minimumSearchLength = minimumSearchLength
         self.otherShares = otherShares
+        self.newShareAllowsEditing = newShareAllowsEditing ?? editingAllowed
+        self.browserLink = browserLink
     }
 }
 

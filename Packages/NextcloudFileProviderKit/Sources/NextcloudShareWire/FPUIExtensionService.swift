@@ -2,7 +2,7 @@
 //  SPDX-License-Identifier: GPL-2.0-or-later
 
 import FileProvider
-import NextcloudKit
+import Foundation
 
 ///
 /// The descriptive identifier for the service exposed at certain locations.
@@ -39,7 +39,7 @@ public let fpUiExtensionServiceName = NSFileProviderServiceName("com.nextcloud.d
     ///
     func presentUnifiedSharingDialog(identifier: NSFileProviderItemIdentifier, localPath: NSString) async -> Bool
 
-    /// What the Share sheet shows about the item, as a `ShareSheetInfo` of `NextcloudShareWire`.
+    /// What the Share sheet shows about the item, as a `ShareSheetInfo`.
     func sheetInfo(identifier: NSFileProviderItemIdentifier) async throws -> Data
 
     /// The shares of the item, as `[ShareSummary]`.

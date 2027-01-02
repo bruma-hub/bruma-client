@@ -102,7 +102,11 @@ struct ShareRequests {
             URLQueryItem(name: "search", value: text), URLQueryItem(name: "itemType", value: isFolder ? "folder" : "file"),
             URLQueryItem(name: "perPage", value: "50"), URLQueryItem(name: "lookup", value: "false")
         ]
-        let data = try await send("GET", "sharees", query: query) as? [String: Any] ?? [:]
+        // Anything else is not an answer, rather than nobody found.
+        guard let data = try await send("GET", "sharees", query: query) as? [String: Any] else {
+            throw CommandRefusal.unreachable
+        }
+
         let exact = data["exact"] as? [String: Any] ?? [:]
         var found: [Sharee] = []
 

@@ -382,10 +382,6 @@ extension FilesDatabaseManager {
     private static func eraseFailures(in db: Database) throws {
         try OpenFailureRecord.deleteAll(db)
         try eraseQuestions(in: db)
-        // Finished creations have the paths of files, and nothing else removes them.
-        if try db.tableExists(PendingCreateUploadRecord.databaseTableName) {
-            try PendingCreateUploadRecord.filter(sql: "attemptIdentifier GLOB ?", arguments: [PendingCreateUploadRecord.finishedPrefix + "*"]).deleteAll(db)
-        }
         if try db.tableExists(FilesDatabaseManager.unlistedKeptFolderTable) {
             try db.execute(sql: "DELETE FROM \(FilesDatabaseManager.unlistedKeptFolderTable)")
         }

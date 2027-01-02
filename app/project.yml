@@ -35,6 +35,7 @@ targets:
     sources: [App]
     dependencies:
       - target: FileProvider
+      - target: FileProviderUI
       - package: ClientCore
       - { package: NextcloudFileProviderKit, product: NextcloudFileProviderXPC }
       # The extension loads it from the app's Frameworks folder, and Xcode does not embed it there by itself.
@@ -166,6 +167,34 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
         com.apple.security.application-groups: [$(CLIENT_APP_GROUP)]
+  # The sheets Finder opens. No network and no password: the File Provider extension asks the server.
+  FileProviderUI:
+    type: app-extension
+    platform: macOS
+    sources: [ShareUI]
+    dependencies:
+      - { package: NextcloudFileProviderKit, product: NextcloudShareWire }
+    settings:
+      PRODUCT_NAME: $(CLIENT_NAME) Sharing
+      PRODUCT_BUNDLE_IDENTIFIER: $(CLIENT_UI_EXTENSION_IDENTIFIER)
+    info:
+      path: Generated/UIExtension-Info.plist
+      properties:
+        CFBundleDisplayName: $(CLIENT_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-actionsui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ActionViewController
+          NSExtensionFileProviderActions:
+            - NSExtensionFileProviderActionName: Share Options…
+              NSExtensionFileProviderActionIdentifier: $(CLIENT_UI_EXTENSION_IDENTIFIER).share
+              NSExtensionFileProviderActionActivationRule: "fileproviderItems.@count == 1 AND SUBQUERY ( fileproviderItems, $fileproviderItem, $fileproviderItem.userInfo.displayShare == true ).@count == 1"
+    entitlements:
+      path: Generated/UIExtension.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.application-groups: [$(CLIENT_APP_GROUP)]
   # Compiles the files under test itself, so that the tests never launch the app.
   AppTests:
     type: bundle.unit-test
@@ -190,9 +219,11 @@ targets:
       - App/ReportModel.swift
       - App/ShareNotifier.swift
       - App/SystemSleep.swift
+      - ShareUI/ShareModel.swift
     dependencies:
       - package: ClientCore
       - { package: NextcloudFileProviderKit, product: NextcloudFileProviderXPC }
+      - { package: NextcloudFileProviderKit, product: NextcloudShareWire }
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: $(CLIENT_BUNDLE_IDENTIFIER).tests
       GENERATE_INFOPLIST_FILE: true

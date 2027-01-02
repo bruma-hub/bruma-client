@@ -962,7 +962,7 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
                 XCTAssertEqual(created?.metadata.etag, file.versionIdentifier)
                 XCTAssertEqual(file.data, updatedContents)
                 XCTAssertEqual(dbManager.itemMetadata(ocId: file.identifier)?.size, Int64(updatedContents.count))
-                XCTAssertEqual(dbManager.pendingCreateUpload(itemIdentifier: metadata.ocId)?.isFinished, true)
+                XCTAssertNil(dbManager.pendingCreateUpload(itemIdentifier: metadata.ocId))
                 if chunkSize == nil {
                     XCTAssertEqual(remoteInterface.lastUploadIfMatchHeader, "\"\(previousEtag)\"")
                     XCTAssertNil(remoteInterface.lastUploadIfNoneMatchHeader)
@@ -1081,7 +1081,7 @@ final class ItemCreateTests: NextcloudFileProviderKitTestCase {
         let createdIdentifier = try XCTUnwrap(created?.itemIdentifier.rawValue)
         XCTAssertEqual(rootItem.children.map(\.identifier), [createdIdentifier])
         XCTAssertEqual(dbManager.itemMetadata(ocId: createdIdentifier)?.uploaded, true)
-        XCTAssertEqual(dbManager.pendingCreateUpload(itemIdentifier: metadata.ocId)?.isFinished, true)
+        XCTAssertNil(dbManager.pendingCreateUpload(itemIdentifier: metadata.ocId))
         XCTAssertEqual(remoteInterface.uploadOperationCount, 1)
     }
 

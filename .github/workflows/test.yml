@@ -157,7 +157,7 @@ jobs:
           xcodegen generate --quiet
           resolved=Client.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
           mkdir -p "$resolved" && cp Package.resolved "$resolved/"
-          xcodebuild build -project Client.xcodeproj -scheme App -destination 'platform=macOS' -derivedDataPath build $BUILD_SETTINGS \
+          xcodebuild build -project Client.xcodeproj -scheme App -destination 'platform=macOS' -derivedDataPath build ${BUILD_SETTINGS/-enableCodeCoverage NO/} \
             COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/build/compiled" -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/build/SourcePackages" \
             -onlyUsePackageVersionsFromResolvedFile CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/app-plain.log" 2>&1 ||
             { grep -E 'error:|\*\* ' "$RUNNER_TEMP/app-plain.log" | cut -c1-300 | tail -40; exit 1; }

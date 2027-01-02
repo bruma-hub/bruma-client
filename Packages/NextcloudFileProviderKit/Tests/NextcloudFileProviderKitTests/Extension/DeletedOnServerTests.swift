@@ -2258,6 +2258,20 @@ struct LockedUploadTests {
         #expect(try await reasons(fixture) == [.temporary])
     }
 
+    @Test func aLockTakenSinceTheLastSearchIsNamedAfterTheNext() async throws {
+        let fixture = try await UnknownItemFixture.withEditedFiles()
+        defer { fixture.finish() }
+        fixture.server[Self.report]?.lockOwner = "other"
+        fixture.server[Self.report]?.lockOwnerType = NKLockType.user.rawValue
+        fixture.server[Self.report]?.lockToken = "files_lock/held"
+
+        #expect(try await fixture.offer(.report).error != nil)
+        #expect(try await reasons(fixture) == [.temporary])
+
+        try await search(fixture, version: "locked")
+        #expect(try await reasons(fixture) == [.lockedByOthers])
+    }
+
     @Test(arguments: [
         ("text", NKLockType.app.rawValue, SyncFailureKind.lockedByApp),
         ("user", NKLockType.token.rawValue, SyncFailureKind.lockedByApp),

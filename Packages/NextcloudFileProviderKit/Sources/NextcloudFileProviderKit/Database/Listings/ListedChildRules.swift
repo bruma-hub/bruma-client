@@ -91,7 +91,7 @@ struct ListedChildRules {
             return decision
         }
         if stored.hasPendingUpload {
-            let refreshed = refreshedUpload(stored, listed: listed, hasPlannedMove: hasPlannedMove)
+            let refreshed = refreshedUpload(stored, listed: listed, hasPlannedMove: hasPlannedMove) ?? relockedUpload(stored, listed: listed)
             if let refreshed {
                 decision.change = .update(refreshed)
             }
@@ -140,6 +140,25 @@ struct ListedChildRules {
         decision.change = .update(updated)
         decision.movesFolder = listed.directory && pathChanged
         return decision
+    }
+
+    /// A refused edit keeps what it was made from, but who has locked the file is what the server lists now.
+    private func relockedUpload(_ stored: ItemMetadataRecord, listed: SendableItemMetadata) -> SendableItemMetadata? {
+        guard stored.status == Status.uploadError.rawValue, stored.ocId == listed.ocId, stored.hasSameLocation(as: listed),
+              readStartedAt.map({ stored.syncTime <= $0 }) != false,
+              stored.lock != listed.lock || stored.lockOwner != listed.lockOwner || stored.lockOwnerType != listed.lockOwnerType
+              || stored.lockTimeOut != listed.lockTimeOut
+        else { return nil }
+        var relocked = stored.metadata
+        relocked.lock = listed.lock
+        relocked.lockOwner = listed.lockOwner
+        relocked.lockOwnerDisplayName = listed.lockOwnerDisplayName
+        relocked.lockOwnerEditor = listed.lockOwnerEditor
+        relocked.lockOwnerType = listed.lockOwnerType
+        relocked.lockTime = listed.lockTime
+        relocked.lockTimeOut = listed.lockTimeOut
+        relocked.syncTime = Date()
+        return relocked
     }
 
     private func refreshedUpload(_ stored: ItemMetadataRecord, listed: SendableItemMetadata, hasPlannedMove: Bool) -> SendableItemMetadata? {

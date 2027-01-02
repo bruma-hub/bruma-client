@@ -441,6 +441,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         let uploadId = try uploadIdentifier(of: data, item: itemIdentifier, modifiedAt: modificationDate, at: destination.absoluteString)
         let chunksDirectory = Self.dbManager.temporaryDirectory.appendingPathComponent(uploadId, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: chunksDirectory) }
+        let before = Self.temporaryFiles()
         let progress = Progress()
         let (putTasks, taskEvents) = AsyncStream<URLSessionTask>.makeStream()
         defer { taskEvents.finish() }
@@ -476,6 +477,7 @@ final class UploadTests: NextcloudFileProviderKitTestCase {
         let remainingChunks = try XCTUnwrap(Self.dbManager.remoteFileChunks(uploadId: uploadId))
         XCTAssertEqual(remainingChunks.map(\.fileName).sorted(), ["2", "3"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: chunksDirectory.path))
+        XCTAssertEqual(Self.temporaryFiles().filter { before[$0.key] == nil }, [:], "The resume begins without the clone of this attempt.")
 
         let retry = startChunkUpload(
             fileURL: fileURL,
